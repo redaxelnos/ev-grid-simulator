@@ -1,38 +1,27 @@
 import os
 import json
+import logging
 import warnings
+
+logger = logging.getLogger(__name__)
 import streamlit as st
 import pydeck as pdk
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 import psycopg2
-import json
-import os
-import logging
-import warnings
 from shapely.geometry import shape
+from tract_eligibility import (
+    DEFAULT_VINTAGE,
+    calculate_section_30c_credit,
+    load_tract_dataset,
+)
 from data_loader import (
     compute_site_metrics,
     load_chargers,
     load_hud_muds,
     load_manifest,
     load_traffic,
-)
-from a11y_controls import (
-    render_map_navigation_controls,
-    render_synced_selectbox,
-    sync_selection_from_map,
-)
-from tract_lookup import (
-    TractLookupError,
-    calculate_section_30c_credit,
-    fetch_tract_geoid,
-    format_30c_status,
-    format_j40_status,
-    is_lookup_disabled_by_env,
-    load_eligibility_table,
-    make_unverified_result,
-    resolve_tract_from_geoid,
 )
 from a11y_helpers import (
     decorative_icon,
@@ -43,33 +32,16 @@ from a11y_helpers import (
     render_semantic_list,
     render_viz_summary,
 )
+from a11y_controls import (
+    render_map_navigation_controls,
+    render_synced_selectbox,
+    sync_selection_from_map,
+)
 from ui_theme import get_pydeck_tooltip_style, inject_accessible_theme
 
-logger = logging.getLogger(__name__)
 warnings.filterwarnings('ignore')
 
 
-@st.cache_resource(show_spinner=False)
-def get_tract_eligibility_table():
-    return load_eligibility_table()
-
-
-@st.cache_data(ttl=86400, show_spinner=False)
-def cached_fetch_tract_geoid(lat_rounded: float, lon_rounded: float):
-    return fetch_tract_geoid(lat_rounded, lon_rounded)
-
-
-def verify_site_tract(lat: float, lon: float, enabled: bool):
-    if not enabled or is_lookup_disabled_by_env():
-        return make_unverified_result("Live Census/ArcGIS tract lookup is disabled.")
-    try:
-        table = get_tract_eligibility_table()
-        geoid, tract_name, source = cached_fetch_tract_geoid(
-            round(float(lat), 5), round(float(lon), 5)
-        )
-        return resolve_tract_from_geoid(geoid, tract_name, source, table)
-    except TractLookupError as exc:
-        return make_unverified_result(str(exc))
 def _get_secret(key: str, default: str | None = None) -> str | None:
     """Safely read Streamlit secrets or environment variables without failing when secrets.toml is absent."""
     try:
@@ -101,7 +73,6 @@ inject_accessible_theme()
 inject_a11y_styles(theme="dark")
 
 render_heading("EV Grid Command & Empirical Analytics Terminal (DLC Footprint)", level=1, emoji="⚡")
-unverified_banner = st.empty()
 kpi_live_region = mount_live_region("ev-kpi-status", politeness="polite")
 roi_live_region = mount_live_region("ev-roi-status", politeness="polite")
 alert_live_region = mount_live_region("ev-alert-status", politeness="assertive")
@@ -119,20 +90,11 @@ visual_mode = st.sidebar.radio(
 
 st.sidebar.markdown("---")
 render_heading("Equity & Policy Filters", level=2, emoji="⚖️", sidebar=True)
-env_lookup_disabled = is_lookup_disabled_by_env()
-live_lookup_enabled = st.sidebar.checkbox(
-    "Enable Live Census/ArcGIS Tract Lookup",
-    value=not env_lookup_disabled,
-    disabled=env_lookup_disabled,
-    help="Resolve selected site coordinates on-demand via U.S. Census Geocoder / federal TIGERweb ArcGIS REST against bundled CEJST v1.0 & IRS 30C tract tables. Uncheck to force Unverified Mode."
-)
 j40_filter = st.sidebar.checkbox(
-    "Isolate Justice40 DAC Sites (Disabled — On-Demand Verification)",
-    value=False,
-    disabled=True,
-    help="Map-wide Justice40 filtering is disabled without bulk tract verification to prevent API throttling and is unavailable in Unverified Mode."
+    "Isolate Justice40 DAC Sites", 
+    value=False, 
+    help="Filter the map to candidate sites located within Disadvantaged Communities."
 )
-st.sidebar.caption("ℹ️ Click any candidate site on the map to verify its Census tract GEOID, CEJST v1.0 DAC status, and IRS Section 30C eligibility on-demand.")
 
 with st.sidebar.expander("Methodology & Critical Context", expanded=True):
     render_heading("Map Features: Candidate Gas Stations & Active DCFC Hubs", level=3, visual_level="compact")
@@ -151,28 +113,22 @@ with st.sidebar.expander("Methodology & Critical Context", expanded=True):
         "A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. Sites classified as **Critical Transmission Constraint** require utility Make-Ready upgrades.",
     ])
 
-    render_heading("Justice40 & Section 30C On-Demand Verification", level=3, visual_level="compact")
+    render_heading("Justice40 & IRS Section 30C Tract Verification", level=3, visual_level="compact")
     render_semantic_list([
-        "Justice40 Disadvantaged Community (CEJST v1.0) and IRS Section 30C tract eligibility are verified **on-demand** when you select a candidate site, resolving coordinates to an 11-digit Census tract GEOID via the U.S. Census Geocoder (with federal TIGERweb ArcGIS REST fallback) and matching against a bundled federal GEOID table.",
-        "**Unverified Mode Gate:** Regional map-wide Justice40 filtering is disabled without bulk tract verification. Whenever live tract lookup is disabled, offline, or times out, the terminal enters explicit **Unverified Mode**—showing `Unverified` in the dossier and forcing Section 30C tax credit deductions to `$0 (Unverified)` with no synthetic estimates.",
+        "**Justice40 Disadvantaged Communities (CEJST v1.0, Nov 2022):** Candidate sites are spatially joined via GeoPandas point-in-polygon against official 2020 Census Tracts mapped to CEJST v1.0 designations (`is_j40_dac`).",
+        "**IRS Section 30C Eligible Tracts (IRS Notice 2024-20 / ANL 30C Portal, 2020 Tracts):** Evaluated independently (`is_30c_eligible`) for Low-Income Community (NMTC) or Non-Urban tract criteria.",
+        "**No Synthetic Fallbacks:** If tract boundaries are missing or a site falls outside verified coverage, eligibility is marked *Unverified* and Section 30C credit estimates are forced to `$0`.",
     ])
 
-    render_heading("Empirical Data Integration", level=3, visual_level="compact")
-    **Empirical Data Integration & Live Provenance**
-    *   **PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties.
-    *   **HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand.
-    *   **NREL/NLR DCFC Network (`chargers.parquet` fallback):** Queries live PA DCFC hubs with automatic fallback to the bundled offline snapshot when unreachable.
-    *   **Supabase PostGIS Transmission:** Calculates true physical distances to high-voltage transmission lines.
-    *   **Section 30C Tax Credits:** Applies statutory IRS Alternative Fuel Vehicle Refueling Property Credit rules.
-    """)
-    provenance_sidebar_placeholder = st.empty()
-    render_heading("Empirical Data Integration (Zero Proxy)", level=3, visual_level="compact")
+    render_heading("Empirical Data Integration & Live Provenance", level=3, visual_level="compact")
     render_semantic_list([
         "**PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties.",
         "**HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand.",
-        "**Supabase PostGIS Transmission:** Calculates true physical distances to high-voltage transmission lines.",
-        "**Section 30C Tax Credits:** Applies statutory IRS Alternative Fuel Vehicle Refueling Property Credit rules **only after** live Census tract verification succeeds; blocked (`$0 (Unverified)`) in Unverified Mode.",
+        "**NREL/NLR DCFC Network (`chargers.parquet` fallback):** Queries live PA DCFC hubs with automatic fallback to the bundled offline snapshot when unreachable.",
+        "**Supabase PostGIS Transmission:** Calculates physical distances to high-voltage transmission lines.",
+        "**Section 30C Planning Estimates:** Credit calculations are planning estimates based on published IRS census-tract guidance (`IRS Notice 2024-20`) and do **not** constitute formal tax or legal advice.",
     ])
+    provenance_sidebar_placeholder = st.empty()
 
 st.sidebar.markdown("---")
 render_heading("Spatial Parameters", level=2, emoji="📐", sidebar=True)
@@ -202,7 +158,8 @@ def _get_nrel_api_key():
             return cleaned
 
     return None
-@st.cache_data(ttl=3600)
+
+
 NREL_NEAREST_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1/nearest.json"
 NREL_ALL_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
 
@@ -284,7 +241,7 @@ def build_nrel_request(api_key, county_boundaries, buffer_miles=5.0):
     }
 
 
-@st.cache_data
+@st.cache_data(ttl=3600)
 def load_data():
     manifest = load_manifest("data_manifest.json")
     provenance = {
@@ -300,205 +257,50 @@ def load_data():
             county_boundaries = county_boundaries.set_crs("EPSG:4326")
     except Exception:
         logger.error("Failed to load county boundaries dataset", exc_info=True)
-        st.error("Unable to load county boundary data. Please try again later.")
-        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
-        
-    except (OSError, ValueError, RuntimeError) as e:
-        provenance["fatal_error"] = f"Error loading county_boundaries.parquet: {e}"
+        provenance["fatal_error"] = "Unable to load county boundary data. Please try again later."
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), provenance
-
     try:
         gas_stations_gdf = gpd.read_parquet("gas_stations.parquet")
         if gas_stations_gdf.crs is None:
             gas_stations_gdf = gas_stations_gdf.set_crs("EPSG:4326")
     except Exception:
         logger.error("Failed to load gas stations dataset", exc_info=True)
-        st.error("Unable to load candidate site data. Please try again later.")
-    except (OSError, ValueError, RuntimeError) as e:
-        provenance["fatal_error"] = f"Error loading gas_stations.parquet: {e}"
+        provenance["fatal_error"] = "Unable to load candidate site data. Please try again later."
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), provenance
 
     # 1. Fetch NREL Chargers with automatic bundled chargers.parquet offline fallback
-    api_key = _get_secret("NREL_API_KEY", "DEMO_KEY")
+    api_key = _get_nrel_api_key()
+    nlr_url, nlr_params = build_nrel_request(api_key or "", county_boundaries)
+    nlr_params.pop("api_key", None)
     local_chargers_gdf, chargers_status = load_chargers(
         county_boundaries=county_boundaries,
         api_key=api_key,
         fallback_path="chargers.parquet",
         manifest=manifest,
+        nlr_url=nlr_url,
+        nlr_params=nlr_params,
+        nlr_headers={"X-Api-Key": api_key} if api_key else None,
     )
     provenance["chargers"] = chargers_status
     if chargers_status.get("warning"):
         provenance["warnings"].append(chargers_status["warning"])
-    except Exception as e:
-        st.error(f"Error loading gas_stations.parquet: {e}")
-        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
-
-    # 1. Fetch NREL Chargers
-    api_key = _get_nrel_api_key()
-    nlr_url = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
-    nlr_params = {"fuel_type": "ELEC", "state": "PA"}
-
-    local_chargers_gdf = gpd.GeoDataFrame(columns=['station_name', 'ev_network', 'ev_dc_fast_num', 'geometry'], geometry='geometry', crs="EPSG:4326")
-
-    if not api_key:
-        st.sidebar.warning("NREL_API_KEY not configured. Operating on offline fallback mode.")
-    else:
-        session = requests.Session()
-        session.trust_env = False
-
-        try:
-            response = session.get(
-                nlr_url,
-                params=nlr_params,
-                headers={"X-Api-Key": api_key},
-                timeout=10,
-            )
-            if response.status_code == 200:
-                data = response.json()
-                stations = data.get('fuel_stations', [])
-                if stations:
-                    nlr_df = pd.DataFrame(stations)
-                    if 'ev_dc_fast_num' in nlr_df.columns:
-                        nlr_df['ev_dc_fast_num'] = pd.to_numeric(nlr_df['ev_dc_fast_num'], errors='coerce').fillna(0)
-                        dcfc_df = nlr_df[nlr_df['ev_dc_fast_num'] > 0].copy()
-                    else:
-                        dcfc_df = nlr_df.copy()
-
-                    if not dcfc_df.empty:
-                        nlr_gdf = gpd.GeoDataFrame(
-                            dcfc_df,
-                            geometry=gpd.points_from_xy(dcfc_df['longitude'], dcfc_df['latitude']),
-                            crs="EPSG:4326"
-                        )
-                        local_chargers_gdf = gpd.sjoin(nlr_gdf, county_boundaries, how="inner", predicate="intersects")
-                        if not local_chargers_gdf.empty:
-                            local_chargers_gdf["station_name"] = local_chargers_gdf["station_name"].fillna("DC Fast Charger")
-                            local_chargers_gdf["ev_network"] = local_chargers_gdf.get("ev_network", pd.Series(["Unknown Network"] * len(local_chargers_gdf))).fillna("Unknown Network")
-                            local_chargers_gdf["ev_dc_fast_num"] = local_chargers_gdf["ev_dc_fast_num"].astype(int)
-        except requests.exceptions.RequestException:
-            st.sidebar.warning("External NLR API unreachable. Operating on offline fallback mode.")
-    api_key = st.secrets.get("NREL_API_KEY", "ZKe4KCw4IyoPLtafYKWb6uPdDipAx9To9tOTQGry")
-    nlr_url, nlr_params = build_nrel_request(api_key, county_boundaries)
-    
-    local_chargers_gdf = gpd.GeoDataFrame(columns=['station_name', 'ev_network', 'ev_dc_fast_num', 'geometry'], geometry='geometry', crs="EPSG:4326")
-    session = requests.Session()
-    session.trust_env = False
-    
-    try:
-        response = session.get(nlr_url, params=nlr_params, timeout=10)
-        if response.status_code == 200:
-            data = response.json()
-            stations = data.get('fuel_stations', [])
-            if stations:
-                nlr_df = pd.DataFrame(stations)
-                if 'ev_dc_fast_num' in nlr_df.columns:
-                    nlr_df['ev_dc_fast_num'] = pd.to_numeric(nlr_df['ev_dc_fast_num'], errors='coerce').fillna(0)
-                    dcfc_df = nlr_df[nlr_df['ev_dc_fast_num'] > 0].copy()
-                else:
-                    dcfc_df = nlr_df.copy()
-                
-                if not dcfc_df.empty:
-                    nlr_gdf = gpd.GeoDataFrame(
-                        dcfc_df, 
-                        geometry=gpd.points_from_xy(dcfc_df['longitude'], dcfc_df['latitude']),
-                        crs="EPSG:4326"
-                    )
-                    local_chargers_gdf = gpd.sjoin(nlr_gdf, county_boundaries, how="inner", predicate="intersects")
-                    if not local_chargers_gdf.empty:
-                        local_chargers_gdf["station_name"] = local_chargers_gdf["station_name"].fillna("DC Fast Charger")
-                        local_chargers_gdf["ev_network"] = local_chargers_gdf.get("ev_network", pd.Series(["Unknown Network"] * len(local_chargers_gdf))).fillna("Unknown Network")
-                        local_chargers_gdf["ev_dc_fast_num"] = local_chargers_gdf["ev_dc_fast_num"].astype(int)
-    except requests.exceptions.RequestException:
-        st.sidebar.warning("External NLR API unreachable. Operating on offline fallback mode.")
 
     # 2. Query Supabase PostGIS for Real Transmission Lines
     trans_df = pd.DataFrame()
     transmission_gdf = gpd.GeoDataFrame(columns=['voltage', 'geometry'], crs="EPSG:4326")
     db_url = _get_secret("DATABASE_URL")
     if not db_url:
+        logger.warning("Supabase transmission query failed: database URL not configured")
         provenance["transmission"] = {
             "mode": "fallback",
             "label": "Fallback Constant",
             "source_name": "Supabase PostGIS Transmission Lines",
             "refreshed_at": None,
             "row_count": 0,
-            "warning": "DATABASE_URL secret not configured; using fallback 1.5-mile transmission gap.",
+            "warning": "Transmission line data is temporarily unavailable. Using default transmission distance estimates.",
         }
         provenance["warnings"].append(provenance["transmission"]["warning"])
     else:
-    try:
-        conn = psycopg2.connect(st.secrets["DATABASE_URL"])
-        trans_query = """
-        SELECT COALESCE("VOLTAGE", 0) AS voltage, 
-               ST_AsGeoJSON(ST_Intersection(geometry, ST_MakeEnvelope(-81.0, 39.8, -79.0, 41.5, 4326))) AS geojson
-        FROM transmission_lines
-        WHERE ST_Intersects(geometry, ST_MakeEnvelope(-81.0, 39.8, -79.0, 41.5, 4326));
-        """
-        cur = conn.cursor()
-        cur.execute(trans_query)
-        rows = cur.fetchall()
-        cur.close()
-        conn.close()
-
-        paths = []
-        trans_geoms = []
-        voltages = []
-        for row in rows:
-            v = row[0]
-            geojson_str = row[1]
-            if geojson_str:
-                geom_dict = json.loads(geojson_str)
-                coords = geom_dict.get("coordinates", [])
-                shp = shape(geom_dict)
-                if not shp.is_empty:
-                    trans_geoms.append(shp)
-                    voltages.append(v)
-                    if geom_dict.get("type") == "LineString":
-                        clean_coords = [[pt[0], pt[1]] for pt in coords if len(pt) >= 2 and -81.0 <= pt[0] <= -79.0 and 39.8 <= pt[1] <= 41.5]
-                        if len(clean_coords) >= 2:
-                            paths.append({"path": clean_coords, "voltage": v})
-                    elif geom_dict.get("type") == "MultiLineString":
-                        for line_coords in coords:
-                            clean_line_coords = [[pt[0], pt[1]] for pt in line_coords if len(pt) >= 2 and -81.0 <= pt[0] <= -79.0 and 39.8 <= pt[1] <= 41.5]
-                            if len(clean_line_coords) >= 2:
-                                paths.append({"path": clean_line_coords, "voltage": v})
-        trans_df = pd.DataFrame(paths)
-        if not trans_df.empty:
-            def get_voltage_color(val):
-                if val >= 500: return [255, 107, 158, 240]
-                elif val >= 230: return [245, 166, 35, 235]
-                else: return [86, 180, 233, 230]
-
-            def get_voltage_width(val):
-                if val >= 500: return 7.0
-                elif val >= 230: return 4.5
-                else: return 2.5
-
-            trans_df["color"] = trans_df["voltage"].apply(get_voltage_color)
-            trans_df["width"] = trans_df["voltage"].apply(get_voltage_width)
-            
-        if trans_geoms:
-            transmission_gdf = gpd.GeoDataFrame({'voltage': voltages}, geometry=trans_geoms, crs="EPSG:4326")
-    except Exception:
-        logger.warning("Supabase transmission query failed", exc_info=True)
-        st.sidebar.warning("Transmission line data is temporarily unavailable. Using default transmission distance estimates.")
-
-    # 3. Load Datasets with Fallback Support
-    try:
-        traffic_gdf = gpd.read_parquet("dlc_traffic.parquet")
-    except Exception:
-        try:
-            traffic_df = pd.read_csv("dlc_traffic.csv")
-            traffic_gdf = gpd.GeoDataFrame(traffic_df, geometry=traffic_df['geometry'].apply(wkt.loads), crs="EPSG:4326")
-        except Exception:
-            traffic_gdf = gpd.GeoDataFrame()
-
-    if not traffic_gdf.empty and traffic_gdf.crs is None:
-        traffic_gdf = traffic_gdf.set_crs("EPSG:4326")
-
-    try:
-        mud_gdf = gpd.read_parquet("dlc_hud_muds.parquet")
-    except Exception:
         try:
             conn = psycopg2.connect(db_url, connect_timeout=5)
             trans_query = """
@@ -538,10 +340,17 @@ def load_data():
             trans_df = pd.DataFrame(paths)
             if not trans_df.empty:
                 def get_voltage_color(val):
-                    if val >= 500: return [255, 0, 128, 200]
-                    elif val >= 230: return [255, 140, 0, 200]
-                    else: return [0, 229, 255, 160]
+                    if val >= 500: return [255, 107, 158, 240]
+                    elif val >= 230: return [245, 166, 35, 235]
+                    else: return [86, 180, 233, 230]
+
+                def get_voltage_width(val):
+                    if val >= 500: return 7.0
+                    elif val >= 230: return 4.5
+                    else: return 2.5
+
                 trans_df["color"] = trans_df["voltage"].apply(get_voltage_color)
+                trans_df["width"] = trans_df["voltage"].apply(get_voltage_width)
 
             if trans_geoms:
                 transmission_gdf = gpd.GeoDataFrame({'voltage': voltages}, geometry=trans_geoms, crs="EPSG:4326")
@@ -563,14 +372,15 @@ def load_data():
                     "warning": "Supabase PostGIS returned zero transmission lines; using fallback 1.5-mile gap.",
                 }
                 provenance["warnings"].append(provenance["transmission"]["warning"])
-        except (psycopg2.Error, OSError, ValueError) as e:
+        except Exception:
+            logger.warning("Supabase transmission query failed", exc_info=True)
             provenance["transmission"] = {
                 "mode": "fallback",
                 "label": "Fallback Constant",
                 "source_name": "Supabase PostGIS Transmission Lines",
                 "refreshed_at": None,
                 "row_count": 0,
-                "warning": f"Supabase PostGIS unreachable ({type(e).__name__}); using fallback 1.5-mile transmission gap.",
+                "warning": "Transmission line data is temporarily unavailable. Using default transmission distance estimates.",
             }
             provenance["warnings"].append(provenance["transmission"]["warning"])
 
@@ -585,83 +395,32 @@ def load_data():
     if mud_status.get("warning"):
         provenance["warnings"].append(mud_status["warning"])
 
-    # 4. Spatial Joins (EPSG:2272) & Metrics Calculation
+    # 4. Spatial Joins (EPSG:2272), Verified Census Tracts & Metrics Calculation
+    tracts_gdf, tract_meta, tract_load_warning = load_tract_dataset()
+    tract_warnings = [tract_load_warning] if tract_load_warning else []
     candidate_df, chargers_final_df = compute_site_metrics(
         gas_stations_gdf=gas_stations_gdf,
         local_chargers_gdf=local_chargers_gdf,
         transmission_gdf=transmission_gdf,
         traffic_gdf=traffic_gdf,
         mud_gdf=mud_gdf,
+        tracts_gdf=tracts_gdf,
+        tract_meta=tract_meta,
+        tract_warnings_out=tract_warnings,
     )
+    provenance["tract_warnings"] = tract_warnings
+    provenance["tract_meta"] = tract_meta
 
     return candidate_df, chargers_final_df, trans_df, provenance
 
-    # PennDOT Traffic Spatial Join (Case-Insensitive Resolution)
-    if not traffic_gdf.empty and not gas_final.empty:
-        gas_final_m = gas_final.to_crs(epsg=2272).reset_index(drop=True)
-        drop_cols = [col for col in ['index', 'index_left', 'index_right', 'level_0', 'CUR_AADT', 'cur_aadt', 'TRK_PCT', 'trk_pct'] if col in gas_final_m.columns]
-        gas_final_m = gas_final_m.drop(columns=drop_cols)
-        
-        traffic_m = traffic_gdf.to_crs(epsg=2272).reset_index(drop=True)
-        traffic_m = traffic_m.drop(columns=[col for col in ['index', 'index_left', 'index_right', 'level_0'] if col in traffic_m.columns])
-        
-        traffic_nearest = gpd.sjoin_nearest(gas_final_m, traffic_m, how="left", distance_col="traffic_dist_feet")
-        traffic_nearest = traffic_nearest[~traffic_nearest.index.duplicated(keep='first')]
-        
-        aadt_col = 'CUR_AADT' if 'CUR_AADT' in traffic_nearest.columns else ('cur_aadt' if 'cur_aadt' in traffic_nearest.columns else None)
-        trk_col = 'TRK_PCT' if 'TRK_PCT' in traffic_nearest.columns else ('trk_pct' if 'trk_pct' in traffic_nearest.columns else None)
-        
-        gas_final["aadt_index"] = traffic_nearest[aadt_col].fillna(5500).astype(int) if aadt_col else 5500
-        gas_final["trk_pct"] = traffic_nearest[trk_col].fillna(6.0).astype(float) if trk_col else 6.0
-    else:
-        gas_final["aadt_index"] = 5500
-        gas_final["trk_pct"] = 6.0
-
-    # HUD MUD Spatial Join (Case-Insensitive Resolution)
-    if not mud_gdf.empty and not gas_final.empty:
-        gas_final_m = gas_final.to_crs(epsg=2272).reset_index(drop=True)
-        drop_cols = [col for col in ['index', 'index_left', 'index_right', 'level_0', 'PROPERTY_NAME_TEXT', 'property_name_text', 'TOTAL_UNIT_COUNT', 'total_unit_count'] if col in gas_final_m.columns]
-        gas_final_m = gas_final_m.drop(columns=drop_cols)
-        
-        mud_m = mud_gdf.to_crs(epsg=2272).reset_index(drop=True)
-        mud_m = mud_m.drop(columns=[col for col in ['index', 'index_left', 'index_right', 'level_0'] if col in mud_m.columns])
-        
-        mud_nearest = gpd.sjoin_nearest(gas_final_m, mud_m, how="left", distance_col="mud_dist_feet")
-        mud_nearest = mud_nearest[~mud_nearest.index.duplicated(keep='first')]
-        
-        name_col = 'PROPERTY_NAME_TEXT' if 'PROPERTY_NAME_TEXT' in mud_nearest.columns else ('property_name_text' if 'property_name_text' in mud_nearest.columns else None)
-        unit_col = 'TOTAL_UNIT_COUNT' if 'TOTAL_UNIT_COUNT' in mud_nearest.columns else ('total_unit_count' if 'total_unit_count' in mud_nearest.columns else None)
-        
-        gas_final["nearest_mud_name"] = mud_nearest[name_col].fillna("None") if name_col else "None"
-        gas_final["nearest_mud_units"] = mud_nearest[unit_col].fillna(0).astype(int) if unit_col else 0
-        gas_final["mud_dist_miles"] = (mud_nearest["mud_dist_feet"] / 5280.0).round(2)
-    else:
-        gas_final["nearest_mud_name"] = "None"
-        gas_final["nearest_mud_units"] = 0
-        gas_final["mud_dist_miles"] = 2.0
-
-    # --- EMPIRICAL METRICS ---
-    gas_final["source_lon"] = gas_final.geometry.x
-    gas_final["source_lat"] = gas_final.geometry.y
-    
-    gas_final["real_grid_stress"] = (50.0 + (gas_final["trans_dist_miles"] * 16.5)).clip(20.0, 100.0).round(1)
-    gas_final["j40_status"] = "Unverified (Click site to verify)"
-
-    gas_final["feeder_headroom_pct"] = np.clip(100.0 - (gas_final["trans_dist_miles"] * 35.0), 10.0, 95.0).round(1)
-    gas_final["site_title"] = gas_final.get("name", pd.Series(["Gas Station"] * len(gas_final))).fillna("Candidate Conversion Site")
-
-    if not local_chargers_gdf.empty:
-        chargers_final = local_chargers_gdf.to_crs(epsg=4326)
-        chargers_final["lon"] = chargers_final.geometry.x
-        chargers_final["lat"] = chargers_final.geometry.y
-        chargers_final["site_title"] = chargers_final["station_name"]
-        chargers_final["ev_network"] = chargers_final["ev_network"]
-        chargers_final_df = pd.DataFrame(chargers_final.drop(columns=['geometry']))
-with st.spinner("Loading empirical PennDOT traffic data, HUD MUD records, and Supabase grid telemetry..."):
+with st.spinner("Loading empirical PennDOT traffic data, HUD MUD records, verified census tracts, and Supabase grid telemetry..."):
     candidate_df, chargers_df, trans_df, provenance = load_data()
 
 if provenance.get("fatal_error"):
     st.error(provenance["fatal_error"])
+
+for warning_msg in provenance.get("tract_warnings", []):
+    st.warning(f"⚠️ **Census-Tract Verification Warning:** {warning_msg}")
 
 traffic_prov = provenance.get("traffic", {"mode": "fallback", "label": "Fallback Constant"})
 hud_prov = provenance.get("hud_muds", {"mode": "fallback", "label": "Fallback Constant"})
@@ -686,12 +445,8 @@ with provenance_sidebar_placeholder.container():
 for warn_msg in provenance.get("warnings", []):
     st.sidebar.warning(f"⚠️ {warn_msg}")
 
-if not live_lookup_enabled:
-    unverified_banner.warning(
-        "⚠️ **Unverified Mode Active:** Live Census/ArcGIS tract lookup is disabled. "
-        "Justice40 map filtering is disabled, site dossiers show `Unverified`, and statutory "
-        "Section 30C tax credits are forced to `$0 (Unverified)`."
-    )
+if j40_filter and not candidate_df.empty:
+    candidate_df = candidate_df[candidate_df["is_j40_dac"] == True]
 
 # ---------------------------------------------------------
 # Dynamic Mode Physics & Layer Preparation
@@ -737,44 +492,14 @@ if not chargers_df.empty:
 # ---------------------------------------------------------
 # Executive KPI Metrics
 # ---------------------------------------------------------
-verified_tracts = st.session_state.setdefault("verified_tracts", {})
-col1, col2, col3, col4 = st.columns(4)
-verified_j40_eligible_count = sum(1 for r in verified_tracts.values() if r.verified and r.is_j40_dac)
+col1, col2, col3, col4, col5 = st.columns(5)
+j40_eligible_count = len(candidate_df[candidate_df['is_j40_dac'] == True]) if not candidate_df.empty else 0
+irs_30c_eligible_count = len(candidate_df[candidate_df['is_30c_eligible'] == True]) if not candidate_df.empty else 0
 avg_aadt_val = int(candidate_df['aadt_index'].mean()) if not candidate_df.empty else 0
 col1.metric("Total Candidate Sites", f"{len(candidate_df):,}")
 col2.metric(metric_label, f"{metric_val:,}", delta_color="inverse")
-kpi_j40_slot = col3.empty()
-
-
-def render_j40_kpi():
-    verified_total = sum(1 for r in verified_tracts.values() if r.verified)
-    verified_eligible = sum(1 for r in verified_tracts.values() if r.verified and r.is_j40_dac)
-    unverified_remaining = max(len(candidate_df) - verified_total, 0)
-    if not live_lookup_enabled:
-        kpi_j40_slot.metric(
-            "Verified J40 DAC Sites",
-            "Unverified",
-            delta=f"{len(candidate_df):,} unverified (Unverified Mode)",
-            delta_color="off",
-        )
-    elif verified_total == 0:
-        kpi_j40_slot.metric(
-            "Verified J40 DAC Sites",
-            "0 Verified",
-            delta=f"{len(candidate_df):,} unverified (click to verify)",
-            delta_color="off",
-        )
-    else:
-        kpi_j40_slot.metric(
-            "Verified J40 DAC Sites",
-            f"{verified_eligible:,} / {verified_total:,}",
-            delta=f"{unverified_remaining:,} unverified",
-            delta_color="off",
-        )
-
-
-render_j40_kpi()
-col3.metric("Justice40 Eligible Sites", f"{len(candidate_df[candidate_df['is_j40_dac'] == True]):,}" if not candidate_df.empty else "0")
+col3.metric("Justice40 DAC Sites (CEJST)", f"{j40_eligible_count:,}")
+col4.metric("IRS 30C Eligible Sites", f"{irs_30c_eligible_count:,}")
 aadt_label = (
     "Avg PennDOT AADT"
     if traffic_prov.get("mode") == "empirical"
@@ -785,9 +510,9 @@ aadt_delta = (
     if traffic_prov.get("mode") == "empirical" and traffic_prov.get("refreshed_at")
     else traffic_prov.get("label", "Fallback Constant")
 )
-col4.metric(
+col5.metric(
     aadt_label,
-    f"{int(candidate_df['aadt_index'].mean()):,}" if not candidate_df.empty else "0",
+    f"{avg_aadt_val:,}",
     delta=aadt_delta,
     delta_color="off",
 )
@@ -797,10 +522,6 @@ st.caption(
     f"HUD MUDs: **{hud_prov.get('label')}** | "
     f"Chargers: **{chargers_prov.get('label')}** | "
     f"Transmission: **{trans_prov.get('label')}**"
-col3.metric("Justice40 Eligible Sites", f"{j40_eligible_count:,}")
-col4.metric(
-    "Avg PennDOT AADT", 
-    f"{avg_aadt_val:,}"
 )
 
 if candidate_df.empty:
@@ -808,15 +529,12 @@ if candidate_df.empty:
     kpi_live_region.clear()
 else:
     alert_live_region.clear()
-    j40_summary = (
-        "Unverified Mode active"
-        if not live_lookup_enabled
-        else f"{verified_j40_eligible_count:,} verified Justice40 eligible"
-    )
+    j40_note = ", Justice40 filter active" if j40_filter else ""
     kpi_live_region.announce(
-        f"KPI summary updated ({visual_mode}): "
+        f"KPI summary updated ({visual_mode}{j40_note}): "
         f"{len(candidate_df):,} candidate sites, {metric_val:,} {metric_label.lower()}, "
-        f"{j40_summary}, average AADT {avg_aadt_val:,}."
+        f"{j40_eligible_count:,} Justice40 DAC, {irs_30c_eligible_count:,} IRS 30C eligible, "
+        f"average AADT {avg_aadt_val:,}."
     )
 
 # ---------------------------------------------------------
@@ -921,7 +639,15 @@ view_state = pdk.ViewState(
 )
 
 tooltip = {
-    "html": "<b>{site_title}</b><br/><i>Click or use the Site Selector below to load Empirical Site Dossier</i>",
+    "html": (
+        "<b>{site_title}</b><br/>"
+        "Census Tract GEOID: <code>{tract_geoid}</code><br/>"
+        "Justice40 DAC: <b>{j40_status}</b><br/>"
+        "IRS Section 30C: <b>{section_30c_status}</b><br/>"
+        "Basis: {qualification_basis}<br/>"
+        "Vintage: {dataset_vintage}<br/>"
+        "<i>Click or use the Site Selector below to load Empirical Site Dossier</i>"
+    ),
     "style": get_pydeck_tooltip_style(),
 }
 
@@ -981,7 +707,8 @@ map_selection = st.pydeck_chart(r, width="stretch", height=600, on_select="rerun
 # ---------------------------------------------------------
 # Accessible Visualization Summary & Companion Data Tables
 # ---------------------------------------------------------
-j40_count = sum(1 for r in verified_tracts.values() if r.verified and r.is_j40_dac)
+j40_count = int((candidate_df["is_j40_dac"] == True).sum()) if not candidate_df.empty else 0
+irs_30c_count = int((candidate_df["is_30c_eligible"] == True).sum()) if not candidate_df.empty else 0
 avg_aadt = int(candidate_df["aadt_index"].mean()) if not candidate_df.empty else 0
 if not candidate_df.empty:
     if is_composite_mode:
@@ -1003,7 +730,7 @@ map_summary_text = (
     f"Mode: {visual_mode}. Justice40 DAC filter: {'Enabled' if j40_filter else 'Disabled'}. "
     f"Kinetic arcs: {'Shown' if show_arcs else 'Hidden'}. "
     f"Displaying {len(candidate_df):,} candidate conversion sites ({metric_label}: {metric_val:,}; "
-    f"Justice40 eligible: {j40_count:,}; average PennDOT AADT: {avg_aadt:,} vehicles/day), "
+    f"Justice40 DAC: {j40_count:,}; IRS 30C eligible: {irs_30c_count:,}; average PennDOT AADT: {avg_aadt:,} vehicles/day), "
     f"{len(chargers_df):,} active DC fast-charging hubs, and {len(trans_df):,} transmission line segments. "
     f"{top_highlight}"
 )
@@ -1037,7 +764,9 @@ with tab_candidates:
             "trk_pct",
             "nearest_mud_name",
             "nearest_mud_units",
+            "tract_geoid",
             "j40_status",
+            "section_30c_status",
         ],
         column_labels={
             "site_title": "Site Name",
@@ -1050,7 +779,9 @@ with tab_candidates:
             "trk_pct": "Truck Mix (%)",
             "nearest_mud_name": "Nearest HUD MUD",
             "nearest_mud_units": "MUD Units",
-            "j40_status": "Justice40 / 30C",
+            "tract_geoid": "Census Tract",
+            "j40_status": "Justice40 DAC",
+            "section_30c_status": "IRS Section 30C",
         },
         formatters={
             "aadt_index": lambda v: f"{int(v):,}" if pd.notna(v) else "N/A",
@@ -1138,50 +869,6 @@ map_selected_id = None
 if map_selection and getattr(map_selection, "selection", None):
     sel_objects = map_selection.selection.get("objects", {})
     if sel_objects.get("candidate_sites"):
-        map_clicked_site = sel_objects["candidate_sites"][0]
-        map_clicked_type = "candidate"
-        map_selection_sig = (
-            "candidate",
-            map_clicked_site.get("site_title"),
-            map_clicked_site.get("source_lat"),
-            map_clicked_site.get("source_lon"),
-        )
-        map_raw_site = map_clicked_site
-        map_raw_type = "candidate"
-        map_selected_id = _match_clicked_site_id(map_raw_site, "candidate")
-    elif sel_objects.get("charger_core"):
-        map_clicked_site = sel_objects["charger_core"][0]
-        map_clicked_type = "charger"
-        map_selection_sig = (
-            "charger",
-            map_clicked_site.get("site_title"),
-            map_clicked_site.get("lat"),
-            map_clicked_site.get("lon"),
-        )
-        map_raw_site = map_clicked_site
-        map_raw_type = "charger"
-        map_selected_id = _match_clicked_site_id(map_raw_site, "charger")
-
-if map_selection_sig and st.session_state.get("ev_last_map_sig") != map_selection_sig:
-    st.session_state["ev_last_map_sig"] = map_selection_sig
-    matched_key = ""
-    for key, (stype, sdata) in site_lookup.items():
-        if stype == map_clicked_type and sdata.get("site_title") == map_clicked_site.get("site_title"):
-            matched_key = key
-            break
-    if matched_key:
-        st.session_state["ev_keyboard_site_selector"] = matched_key
-
-if st.session_state.get("ev_keyboard_site_selector") not in selector_options:
-    st.session_state["ev_keyboard_site_selector"] = ""
-
-chosen_key = st.selectbox(
-    "Inspect Site (Keyboard & Screen Reader Selector)",
-    options=selector_options,
-    format_func=lambda k: selector_labels.get(k, k),
-    key="ev_keyboard_site_selector",
-    help="Use keyboard arrows and Enter to inspect any candidate site or active DCFC hub without pointer hover or map clicking.",
-)
         map_raw_site = sel_objects["candidate_sites"][0]
         map_raw_type = "candidate"
         map_selected_id = _match_clicked_site_id(map_raw_site, "candidate")
@@ -1203,6 +890,7 @@ active_site_id = sync_selection_from_map(
 # ---------------------------------------------------------
 st.markdown("---")
 render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, visual_level=3, emoji="📋")
+render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, emoji="📋")
 
 chosen_site_id = render_synced_selectbox(
     label="Site Selector (Search Candidate Gas Stations & Active Charger Hubs)",
@@ -1228,22 +916,6 @@ elif map_raw_site is not None and st.session_state.get("ev_site_source") != "sel
     site_type = map_raw_type
 
 if selected_site:
-    tract_result = None
-    if site_type == "candidate":
-        sel_lat = selected_site.get('source_lat', 0.0)
-        sel_lon = selected_site.get('source_lon', 0.0)
-        with st.spinner("Verifying Census tract GEOID via Census Geocoder / TIGERweb ArcGIS REST..."):
-            tract_result = verify_site_tract(sel_lat, sel_lon, enabled=live_lookup_enabled)
-        if tract_result.verified:
-            verified_tracts[(round(float(sel_lat), 5), round(float(sel_lon), 5))] = tract_result
-            render_j40_kpi()
-        else:
-            unverified_banner.warning(
-                f"⚠️ **Unverified Mode Active:** Live Census/ArcGIS tract verification unavailable "
-                f"({tract_result.error}). Justice40 map filtering is disabled, dossier status is "
-                f"`Unverified`, and statutory Section 30C tax credits are forced to `$0 (Unverified)`."
-            )
-
     col_a, col_b, col_c = st.columns(3)
     
     with col_a:
@@ -1266,21 +938,18 @@ if selected_site:
             
     with col_b:
         if site_type == "candidate":
-            st.markdown("#### ⚡ Grid & MUD Density Telemetry")
-            st.markdown(f"**Transmission Gap:** `~{selected_site.get('trans_dist_miles', 0.0)} miles` `[{trans_prov.get('label')}]`")
             render_heading("Grid & MUD Density Telemetry", level=4, emoji="⚡")
-            st.markdown(f"**Transmission Gap:** `~{selected_site.get('trans_dist_miles', 0.0)} miles [PostGIS]`")
+            st.markdown(f"**Transmission Gap:** `~{selected_site.get('trans_dist_miles', 0.0)} miles` `[{trans_prov.get('label')}]`")
             st.markdown(f"**Feeder Thermal Headroom:** `{selected_site.get('feeder_headroom_pct', 0.0)}%`")
-            st.markdown(f"**Nearest HUD MUD:** `{selected_site.get('nearest_mud_name', 'None')}` (`{selected_site.get('nearest_mud_units', 0):,} units`, ~`{selected_site.get('mud_dist_miles', 0.0)}` miles)")
-            st.markdown(f"**Census Tract GEOID:** `{tract_result.geoid if (tract_result and tract_result.verified) else 'Unverified'}`")
-            st.markdown(f"**Justice40 DAC Status:** `{format_j40_status(tract_result)}`")
-            st.markdown(f"**Section 30C Tract Status:** `{format_30c_status(tract_result)}`")
-            if tract_result and tract_result.verified:
-                st.caption(f"Verified via {tract_result.source} • {tract_result.dataset_vintage}")
-            else:
-                st.warning(f"⚠️ **Unverified Mode:** {tract_result.error if tract_result else 'Tract verification not completed.'}")
             st.markdown(f"**Nearest HUD MUD:** `{selected_site.get('nearest_mud_name', 'None')}` (`{selected_site.get('nearest_mud_units', 0):,} units`, ~`{selected_site.get('mud_dist_miles', 0.0)}` miles) `[{hud_prov.get('label')}]`")
-            st.markdown(f"**Section 30C Tract Status:** `{selected_site.get('j40_status', 'No')}`")
+            st.markdown(f"**Census Tract GEOID:** `{selected_site.get('tract_geoid', 'Unverified')}`")
+            st.markdown(f"**Justice40 DAC Status:** `{selected_site.get('j40_status', 'Unverified')}`")
+            st.markdown(f"**Justice40 Basis:** `{selected_site.get('j40_basis', 'Unverified')}`")
+            st.markdown(f"**IRS Section 30C Status:** `{selected_site.get('section_30c_status', 'Unverified')}`")
+            st.markdown(f"**Section 30C Basis:** `{selected_site.get('section_30c_basis', 'Unverified')}`")
+            st.markdown(f"**Dataset Vintage:** `{selected_site.get('dataset_vintage', DEFAULT_VINTAGE)}`")
+            if not selected_site.get("tract_verified", False):
+                st.warning("Tract eligibility is unverified for this site. IRS Section 30C planning credits are disabled ($0).")
             
             headroom = selected_site.get('feeder_headroom_pct', 50.0)
             if headroom < 40.0:
@@ -1315,29 +984,36 @@ if selected_site:
             
             gross_capex = tot_hw + tot_mr + civil_base
             
-            # Section 30C Calculation (Gated by Live Census Tract Verification)
-            tax_credit, credit_display, blocked_unverified = calculate_section_30c_credit(
+            # Section 30C Planning Estimate (strictly gated on verified is_30c_eligible)
+            tract_verified = bool(selected_site.get('tract_verified', False))
+            is_30c_eligible = bool(selected_site.get('is_30c_eligible', False))
+            tax_credit = calculate_section_30c_credit(
                 gross_capex=gross_capex,
-                ports=ports,
-                pwa_met=pwa_met,
-                lookup_result=tract_result,
+                ports=int(ports),
+                pwa_met=bool(pwa_met),
+                is_30c_eligible=is_30c_eligible,
+                tract_verified=tract_verified,
             )
+                
             net_capex = gross_capex - tax_credit
             
             st.markdown("---")
             st.markdown(f"**Gross CAPEX:** `${int(gross_capex):,}`")
-            st.markdown(f"{decorative_icon('🏛️')} **Section 30C Tax Credit:** `{credit_display}`", unsafe_allow_html=True)
-            st.markdown(f"{decorative_icon('💰')} **Net Project CAPEX:** **`${int(net_capex):,}`**", unsafe_allow_html=True)
-            if blocked_unverified:
-                st.warning(
-                    "⚠️ **Unverified Mode Gate Active:** Statutory Section 30C tax credit "
-                    "deductions are disabled (`$0 (Unverified)`) until live Census tract "
-                    "verification succeeds."
-                )
+            st.markdown(f"{decorative_icon('🏛️')} **Section 30C Credit (Planning Estimate):** `- ${int(tax_credit):,}`", unsafe_allow_html=True)
+            st.markdown(f"{decorative_icon('💰')} **Net Project CAPEX (Est.):** **`${int(net_capex):,}`**", unsafe_allow_html=True)
+            if not tract_verified:
+                st.warning("Section 30C credit forced to $0 because census-tract eligibility is unverified.")
+            elif not is_30c_eligible:
+                st.info("Site tract is not IRS Section 30C eligible (planning credit = $0).")
+            st.caption(
+                "Planning estimate based on published IRS census-tract guidance "
+                f"({selected_site.get('dataset_vintage', DEFAULT_VINTAGE)}). "
+                "Not formal tax or legal advice."
+            )
             roi_live_region.announce(
-                f"Section 30C ROI updated for {selected_site.get('site_title', 'Unknown Site')} "
+                f"Section 30C ROI planning estimate updated for {selected_site.get('site_title', 'Unknown Site')} "
                 f"({ports} ports at {power}): Gross CAPEX ${int(gross_capex):,}, "
-                f"tax credit {credit_display}, net CAPEX ${int(net_capex):,}."
+                f"credit planning estimate ${int(tax_credit):,}, net CAPEX ${int(net_capex):,}."
             )
         else:
             st.markdown(f"{decorative_icon('✅')} **Grid Capacity:** Verified active load profile.", unsafe_allow_html=True)

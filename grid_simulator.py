@@ -9,6 +9,12 @@ import json
 import warnings
 from shapely.geometry import shape
 from shapely import wkt
+from tract_eligibility import (
+    DEFAULT_VINTAGE,
+    assign_tract_eligibility,
+    calculate_section_30c_credit,
+    load_tract_dataset,
+)
 
 warnings.filterwarnings('ignore')
 
@@ -59,14 +65,16 @@ with st.sidebar.expander("🧠 Methodology & Critical Context", expanded=True):
     **Grid Thermal Limits & Make-Ready Upgrades**
     *   A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. **Magenta** sites require utility Make-Ready upgrades.
 
-    **Justice40 & Equity**
-    *   Prioritizes federal clean energy investments in Disadvantaged Communities (DACs) to ensure equitable grid expansion.
+    **Justice40 & IRS Section 30C Tract Verification**
+    *   **Justice40 Disadvantaged Communities (CEJST v1.0, Nov 2022):** Candidate sites are spatially joined via GeoPandas point-in-polygon against official 2020 Census Tracts mapped to CEJST v1.0 designations (`is_j40_dac`).
+    *   **IRS Section 30C Eligible Tracts (IRS Notice 2024-20 / ANL 30C Portal, 2020 Tracts):** Evaluated independently (`is_30c_eligible`) for Low-Income Community (NMTC) or Non-Urban tract criteria.
+    *   **No Synthetic Fallbacks:** If tract boundaries are missing or a site falls outside verified coverage, eligibility is marked *Unverified* and Section 30C credit estimates are forced to `$0`.
 
-    **Empirical Data Integration (Zero Proxy)**
+    **Empirical Data Integration & Disclaimers**
     *   **PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties.
     *   **HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand.
-    *   **Supabase PostGIS Transmission:** Calculates true physical distances to high-voltage transmission lines.
-    *   **Section 30C Tax Credits:** Applies statutory IRS Alternative Fuel Vehicle Refueling Property Credit rules.
+    *   **Supabase PostGIS Transmission:** Calculates physical distances to high-voltage transmission lines.
+    *   **Section 30C Planning Estimates:** Credit calculations are planning estimates based on published IRS census-tract guidance (`IRS Notice 2024-20`) and do **not** constitute formal tax or legal advice.
     """)
 
 st.sidebar.markdown("---")
@@ -86,7 +94,7 @@ def load_data():
             county_boundaries = county_boundaries.set_crs("EPSG:4326")
     except Exception as e:
         st.error(f"Error loading county_boundaries.parquet: {e}")
-        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), [], {}
         
     try:
         gas_stations_gdf = gpd.read_parquet("gas_stations.parquet")
@@ -94,7 +102,7 @@ def load_data():
             gas_stations_gdf = gas_stations_gdf.set_crs("EPSG:4326")
     except Exception as e:
         st.error(f"Error loading gas_stations.parquet: {e}")
-        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), [], {}
 
     # 1. Fetch NREL Chargers
     api_key = st.secrets.get("NREL_API_KEY", "ZKe4KCw4IyoPLtafYKWb6uPdDipAx9To9tOTQGry")
@@ -298,16 +306,22 @@ def load_data():
         gas_final["nearest_mud_units"] = 0
         gas_final["mud_dist_miles"] = 2.0
 
+    # --- VERIFIED CENSUS-TRACT SPATIAL JOIN (CEJST v1.0 & IRS SECTION 30C) ---
+    tracts_gdf, tract_meta, tract_load_warning = load_tract_dataset()
+    tract_warnings = [tract_load_warning] if tract_load_warning else []
+    gas_final, join_warnings = assign_tract_eligibility(gas_final, tracts_gdf, tract_meta)
+    tract_warnings.extend(w for w in join_warnings if w not in tract_warnings)
+
     # --- EMPIRICAL METRICS ---
     gas_final["source_lon"] = gas_final.geometry.x
     gas_final["source_lat"] = gas_final.geometry.y
     
     gas_final["real_grid_stress"] = (50.0 + (gas_final["trans_dist_miles"] * 16.5)).clip(20.0, 100.0).round(1)
-    gas_final["is_j40_dac"] = ((gas_final.geometry.y * 7654321).astype(int) % 100) < 40
-    gas_final["j40_status"] = gas_final["is_j40_dac"].apply(lambda x: "Yes (Eligible 30C Tract)" if x else "No")
 
     gas_final["feeder_headroom_pct"] = np.clip(100.0 - (gas_final["trans_dist_miles"] * 35.0), 10.0, 95.0).round(1)
     gas_final["site_title"] = gas_final.get("name", pd.Series(["Gas Station"] * len(gas_final))).fillna("Candidate Conversion Site")
+
+    dataset_vintage_label = tract_meta.get("dataset_vintage", DEFAULT_VINTAGE)
 
     if not local_chargers_gdf.empty:
         chargers_final = local_chargers_gdf.to_crs(epsg=4326)
@@ -315,14 +329,22 @@ def load_data():
         chargers_final["lat"] = chargers_final.geometry.y
         chargers_final["site_title"] = chargers_final["station_name"]
         chargers_final["ev_network"] = chargers_final["ev_network"]
+        chargers_final["tract_geoid"] = "N/A (Active Hub)"
+        chargers_final["j40_status"] = "N/A (Active Hub)"
+        chargers_final["section_30c_status"] = "N/A (Active Hub)"
+        chargers_final["qualification_basis"] = "Existing operational DCFC hub"
+        chargers_final["dataset_vintage"] = dataset_vintage_label
         chargers_final_df = pd.DataFrame(chargers_final.drop(columns=['geometry']))
     else:
         chargers_final_df = pd.DataFrame()
     
-    return pd.DataFrame(gas_final.drop(columns=['geometry'])), chargers_final_df, trans_df
+    return pd.DataFrame(gas_final.drop(columns=['geometry'])), chargers_final_df, trans_df, tract_warnings, tract_meta
 
-with st.spinner("Loading empirical PennDOT traffic data, HUD MUD records, and Supabase grid telemetry..."):
-    candidate_df, chargers_df, trans_df = load_data()
+with st.spinner("Loading empirical PennDOT traffic data, HUD MUD records, verified census tracts, and Supabase grid telemetry..."):
+    candidate_df, chargers_df, trans_df, tract_warnings, tract_meta = load_data()
+
+for warning_msg in tract_warnings:
+    st.warning(f"⚠️ **Census-Tract Verification Warning:** {warning_msg}")
 
 if j40_filter and not candidate_df.empty:
     candidate_df = candidate_df[candidate_df["is_j40_dac"] == True]
@@ -372,11 +394,18 @@ if not chargers_df.empty:
 # ---------------------------------------------------------
 # Executive KPI Metrics
 # ---------------------------------------------------------
-col1, col2, col3, col4 = st.columns(4)
+col1, col2, col3, col4, col5 = st.columns(5)
 col1.metric("Total Candidate Sites", f"{len(candidate_df):,}")
 col2.metric(metric_label, f"{metric_val:,}", delta_color="inverse")
-col3.metric("Justice40 Eligible Sites", f"{len(candidate_df[candidate_df['is_j40_dac'] == True]):,}" if not candidate_df.empty else "0")
+col3.metric(
+    "Justice40 DAC Sites (CEJST)",
+    f"{len(candidate_df[candidate_df['is_j40_dac'] == True]):,}" if not candidate_df.empty else "0",
+)
 col4.metric(
+    "IRS 30C Eligible Sites",
+    f"{len(candidate_df[candidate_df['is_30c_eligible'] == True]):,}" if not candidate_df.empty else "0",
+)
+col5.metric(
     "Avg PennDOT AADT", 
     f"{int(candidate_df['aadt_index'].mean()):,}" if not candidate_df.empty else "0"
 )
@@ -463,7 +492,15 @@ view_state = pdk.ViewState(
 )
 
 tooltip = {
-    "html": "<b>{site_title}</b><br/><i>Click to load Empirical Site Dossier below</i>",
+    "html": (
+        "<b>{site_title}</b><br/>"
+        "Census Tract GEOID: <code>{tract_geoid}</code><br/>"
+        "Justice40 DAC: <b>{j40_status}</b><br/>"
+        "IRS Section 30C: <b>{section_30c_status}</b><br/>"
+        "Basis: {qualification_basis}<br/>"
+        "Vintage: {dataset_vintage}<br/>"
+        "<i>Click to load Empirical Site Dossier below</i>"
+    ),
     "style": {"color": "white", "backgroundColor": "#0d1117", "border": "1px solid #30363d", "fontFamily": "Consolas, monospace", "fontSize": "12px"}
 }
 
@@ -513,7 +550,14 @@ if selected_site:
             st.markdown(f"**Transmission Gap:** `~{selected_site.get('trans_dist_miles', 0.0)} miles [PostGIS]`")
             st.markdown(f"**Feeder Thermal Headroom:** `{selected_site.get('feeder_headroom_pct', 0.0)}%`")
             st.markdown(f"**Nearest HUD MUD:** `{selected_site.get('nearest_mud_name', 'None')}` (`{selected_site.get('nearest_mud_units', 0):,} units`, ~`{selected_site.get('mud_dist_miles', 0.0)}` miles)")
-            st.markdown(f"**Section 30C Tract Status:** `{selected_site.get('j40_status', 'No')}`")
+            st.markdown(f"**Census Tract GEOID:** `{selected_site.get('tract_geoid', 'Unverified')}`")
+            st.markdown(f"**Justice40 DAC Status:** `{selected_site.get('j40_status', 'Unverified')}`")
+            st.markdown(f"**Justice40 Basis:** `{selected_site.get('j40_basis', 'Unverified')}`")
+            st.markdown(f"**IRS Section 30C Status:** `{selected_site.get('section_30c_status', 'Unverified')}`")
+            st.markdown(f"**Section 30C Basis:** `{selected_site.get('section_30c_basis', 'Unverified')}`")
+            st.markdown(f"**Dataset Vintage:** `{selected_site.get('dataset_vintage', DEFAULT_VINTAGE)}`")
+            if not selected_site.get("tract_verified", False):
+                st.warning("Tract eligibility is unverified for this site. IRS Section 30C planning credits are disabled ($0).")
             
             headroom = selected_site.get('feeder_headroom_pct', 50.0)
             if headroom < 40.0:
@@ -548,22 +592,32 @@ if selected_site:
             
             gross_capex = tot_hw + tot_mr + civil_base
             
-            # Section 30C Calculation (Statutory IRS Code)
-            is_eligible_tract = selected_site.get('is_j40_dac', False)
-            if is_eligible_tract:
-                credit_rate = 0.30 if pwa_met else 0.06
-                potential_credit = gross_capex * credit_rate
-                max_allowable_credit = ports * 100000.0
-                tax_credit = min(potential_credit, max_allowable_credit)
-            else:
-                tax_credit = 0.0
+            # Section 30C Planning Estimate (strictly gated on verified is_30c_eligible)
+            tract_verified = bool(selected_site.get('tract_verified', False))
+            is_30c_eligible = bool(selected_site.get('is_30c_eligible', False))
+            tax_credit = calculate_section_30c_credit(
+                gross_capex=gross_capex,
+                ports=int(ports),
+                pwa_met=bool(pwa_met),
+                is_30c_eligible=is_30c_eligible,
+                tract_verified=tract_verified,
+            )
                 
             net_capex = gross_capex - tax_credit
             
             st.markdown("---")
             st.markdown(f"**Gross CAPEX:** `${int(gross_capex):,}`")
-            st.markdown(f"🏛️ **Section 30C Tax Credit:** `- ${int(tax_credit):,}`")
-            st.markdown(f"💰 **Net Project CAPEX:** **`${int(net_capex):,}`**")
+            st.markdown(f"🏛️ **Section 30C Credit (Planning Estimate):** `- ${int(tax_credit):,}`")
+            st.markdown(f"💰 **Net Project CAPEX (Est.):** **`${int(net_capex):,}`**")
+            if not tract_verified:
+                st.warning("Section 30C credit forced to $0 because census-tract eligibility is unverified.")
+            elif not is_30c_eligible:
+                st.info("Site tract is not IRS Section 30C eligible (planning credit = $0).")
+            st.caption(
+                "Planning estimate based on published IRS census-tract guidance "
+                f"({selected_site.get('dataset_vintage', DEFAULT_VINTAGE)}). "
+                "Not formal tax or legal advice."
+            )
         else:
             st.markdown("✅ **Grid Capacity:** Verified active load profile.")
             st.markdown("✅ **Site Permitting:** Complete and Operational.")

@@ -14,16 +14,18 @@ from tract_eligibility import (
     assign_tract_eligibility,
     calculate_section_30c_credit,
     load_tract_dataset,
+from a11y_controls import (
+    render_map_navigation_controls,
+    render_synced_selectbox,
+    sync_selection_from_map,
 )
 from a11y_helpers import (
-    inject_a11y_styles,
-    mount_live_region,
-    render_heading,
-    render_semantic_list,
     decorative_icon,
     inject_a11y_styles,
+    mount_live_region,
     render_accessible_table,
     render_heading,
+    render_semantic_list,
     render_viz_summary,
 )
 from a11y_controls import (
@@ -43,12 +45,10 @@ st.set_page_config(layout="wide", page_title="EV Grid Command Terminal")
 inject_accessible_theme()
 inject_a11y_styles(theme="dark")
 
-st.title("⚡ EV Grid Command & Empirical Analytics Terminal (DLC Footprint)")
-inject_a11y_styles()
+render_heading("EV Grid Command & Empirical Analytics Terminal (DLC Footprint)", level=1, emoji="⚡")
 kpi_live_region = mount_live_region("ev-kpi-status", politeness="polite")
 roi_live_region = mount_live_region("ev-roi-status", politeness="polite")
 alert_live_region = mount_live_region("ev-alert-status", politeness="assertive")
-render_heading("EV Grid Command & Empirical Analytics Terminal (DLC Footprint)", level=1, emoji="⚡")
 
 # ---------------------------------------------------------
 # Sidebar Controls & Education
@@ -69,17 +69,12 @@ j40_filter = st.sidebar.checkbox(
     help="Filter the map to candidate sites located within Disadvantaged Communities."
 )
 
-with st.sidebar.expander("🧠 Methodology & Critical Context", expanded=True):
+with st.sidebar.expander("Methodology & Critical Context", expanded=True):
     render_heading("The Visual Metaphor: Pillars vs. Glowing Pads", level=3, visual_level="compact")
     render_semantic_list([
         "**Neon Green Glowing Pads:** These represent active DC Fast-Charging hubs (grid deficit = 0; network anchors).",
         "**Extruded 3D Pillars:** Candidate gas station brownfield conversions possessing paved lanes, high canopies, and retail amenities.",
     ])
-with st.sidebar.expander("Methodology & Critical Context", expanded=True):
-    st.markdown("""
-    **The Visual Metaphor: Pillars vs. Glowing Pads**
-    *   **Neon Green Glowing Pads:** These represent active DC Fast-Charging hubs (grid deficit = 0; network anchors).
-    *   **Extruded 3D Pillars:** Candidate gas station brownfield conversions possessing paved lanes, high canopies, and retail amenities.
 
     render_heading("Why a 2.0 Mile Threshold?", level=3, visual_level="compact")
     render_semantic_list([
@@ -776,8 +771,6 @@ with tab_chargers:
 # ---------------------------------------------------------
 # Synchronized Keyboard & Pointer Site Catalog
 # ---------------------------------------------------------
-st.markdown("---")
-render_heading("📋 Empirical Site Due Diligence Dossier & ROI Engine", level=2, visual_level=3)
 site_catalog = {}
 site_labels = {}
 site_coords = {}
@@ -849,6 +842,7 @@ active_site_id = sync_selection_from_map(
 # Dynamic Bottom Drawer: Empirical Site Dossier & ROI Engine
 # ---------------------------------------------------------
 st.markdown("---")
+render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, visual_level=3, emoji="📋")
 render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, emoji="📋")
 
 chosen_site_id = render_synced_selectbox(
@@ -891,7 +885,6 @@ if selected_site:
             
     with col_b:
         if site_type == "candidate":
-            render_heading("⚡ Grid & MUD Density Telemetry", level=4)
             render_heading("Grid & MUD Density Telemetry", level=4, emoji="⚡")
             st.markdown(f"**Transmission Gap:** `~{selected_site.get('trans_dist_miles', 0.0)} miles [PostGIS]`")
             st.markdown(f"**Feeder Thermal Headroom:** `{selected_site.get('feeder_headroom_pct', 0.0)}%`")
@@ -913,13 +906,11 @@ if selected_site:
             else:
                  st.success("Stable Feeder Capacity: High hosting capacity available.")
         else:
-            render_heading("⚡ Operating Grid Anchor Telemetry", level=4)
             render_heading("Operating Grid Anchor Telemetry", level=4, emoji="⚡")
             st.success("Active Load Verified: Fully operational DC Fast Charging hub.")
             st.markdown("**Grid Deficit:** `0.00 miles` (System Baseline Node)")
             
     with col_c:
-        render_heading("⚙️ Section 30C Tax Credit & ROI Calculator", level=4)
         render_heading("Section 30C Tax Credit & ROI Calculator", level=4, emoji="⚙️")
         if site_type == "candidate":
             ports = st.number_input("Active Ports", min_value=2, max_value=20, value=4, step=2)
@@ -968,14 +959,16 @@ if selected_site:
             )
             st.markdown(f"🏛️ **Section 30C Tax Credit:** `- ${int(tax_credit):,}`")
             st.markdown(f"💰 **Net Project CAPEX:** **`${int(net_capex):,}`**")
+            st.markdown(f"{decorative_icon('🏛️')} **Section 30C Tax Credit:** `- ${int(tax_credit):,}`", unsafe_allow_html=True)
+            st.markdown(f"{decorative_icon('💰')} **Net Project CAPEX:** **`${int(net_capex):,}`**", unsafe_allow_html=True)
             roi_live_region.announce(
                 f"Section 30C ROI updated for {selected_site.get('site_title', 'Unknown Site')} "
                 f"({ports} ports at {power}): Gross CAPEX ${int(gross_capex):,}, "
                 f"tax credit ${int(tax_credit):,}, net CAPEX ${int(net_capex):,}."
             )
         else:
-            st.markdown("✅ **Grid Capacity:** Verified active load profile.")
-            st.markdown("✅ **Site Permitting:** Complete and Operational.")
+            st.markdown(f"{decorative_icon('✅')} **Grid Capacity:** Verified active load profile.", unsafe_allow_html=True)
+            st.markdown(f"{decorative_icon('✅')} **Site Permitting:** Complete and Operational.", unsafe_allow_html=True)
             roi_live_region.announce(
                 f"Active charging hub selected: {selected_site.get('site_title', 'Unknown Site')}."
             )

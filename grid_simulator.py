@@ -1,16 +1,45 @@
+import os
+import json
+import warnings
 import streamlit as st
 import pydeck as pdk
 import geopandas as gpd
 import pandas as pd
-import numpy as np
-import requests
 import psycopg2
-import json
-import warnings
 from shapely.geometry import shape
-from shapely import wkt
+
+from data_loader import (
+    compute_site_metrics,
+    load_chargers,
+    load_hud_muds,
+    load_manifest,
+    load_traffic,
+)
 
 warnings.filterwarnings('ignore')
+
+
+def _get_secret(key: str, default: str | None = None) -> str | None:
+    """Safely read Streamlit secrets or environment variables without failing when secrets.toml is absent."""
+    try:
+        if key in st.secrets:
+            return st.secrets[key]
+    except Exception:
+        pass
+    return os.environ.get(key, default)
+
+
+def _format_provenance_badge(status: dict) -> str:
+    mode = status.get("mode", "fallback")
+    label = status.get("label", "Unknown")
+    rows = status.get("row_count", 0)
+    refreshed_at = status.get("refreshed_at")
+    date_suffix = f" · {str(refreshed_at)[:10]}" if refreshed_at else ""
+    if mode in ("live", "empirical"):
+        return f"🟢 **{label}** ({rows:,} rows{date_suffix})"
+    if mode == "offline_fallback":
+        return f"🟡 **{label}** ({rows:,} rows)"
+    return f"🔴 **{label}** (defaults active)"
 
 # ---------------------------------------------------------
 # Grid Terminal CSS Styling
@@ -62,12 +91,14 @@ with st.sidebar.expander("🧠 Methodology & Critical Context", expanded=True):
     **Justice40 & Equity**
     *   Prioritizes federal clean energy investments in Disadvantaged Communities (DACs) to ensure equitable grid expansion.
 
-    **Empirical Data Integration (Zero Proxy)**
+    **Empirical Data Integration & Live Provenance**
     *   **PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties.
     *   **HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand.
+    *   **NREL/NLR DCFC Network (`chargers.parquet` fallback):** Queries live PA DCFC hubs with automatic fallback to the bundled offline snapshot when unreachable.
     *   **Supabase PostGIS Transmission:** Calculates true physical distances to high-voltage transmission lines.
     *   **Section 30C Tax Credits:** Applies statutory IRS Alternative Fuel Vehicle Refueling Property Credit rules.
     """)
+    provenance_sidebar_placeholder = st.empty()
 
 st.sidebar.markdown("---")
 st.sidebar.header("📐 Spatial Parameters")
@@ -78,251 +109,184 @@ camera_bearing = st.sidebar.slider("Camera Rotation", min_value=-180, max_value=
 # ---------------------------------------------------------
 # Live Data Fetch & Empirical Processing Pipeline
 # ---------------------------------------------------------
-@st.cache_data
+@st.cache_data(ttl=3600)
 def load_data():
+    manifest = load_manifest("data_manifest.json")
+    provenance = {
+        "manifest": manifest,
+        "warnings": [],
+    }
+    if manifest.get("warning"):
+        provenance["warnings"].append(manifest["warning"])
+
     try:
         county_boundaries = gpd.read_parquet("county_boundaries.parquet")
         if county_boundaries.crs is None:
             county_boundaries = county_boundaries.set_crs("EPSG:4326")
-    except Exception as e:
-        st.error(f"Error loading county_boundaries.parquet: {e}")
-        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
-        
+    except (OSError, ValueError, RuntimeError) as e:
+        provenance["fatal_error"] = f"Error loading county_boundaries.parquet: {e}"
+        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), provenance
+
     try:
         gas_stations_gdf = gpd.read_parquet("gas_stations.parquet")
         if gas_stations_gdf.crs is None:
             gas_stations_gdf = gas_stations_gdf.set_crs("EPSG:4326")
-    except Exception as e:
-        st.error(f"Error loading gas_stations.parquet: {e}")
-        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+    except (OSError, ValueError, RuntimeError) as e:
+        provenance["fatal_error"] = f"Error loading gas_stations.parquet: {e}"
+        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), provenance
 
-    # 1. Fetch NREL Chargers
-    api_key = st.secrets.get("NREL_API_KEY", "ZKe4KCw4IyoPLtafYKWb6uPdDipAx9To9tOTQGry")
-    nlr_url = (
-        "https://developer.nlr.gov/api/alt-fuel-stations/v1.json?"
-        f"api_key={api_key}&fuel_type=ELEC&state=PA"
+    # 1. Fetch NREL Chargers with automatic bundled chargers.parquet offline fallback
+    api_key = _get_secret("NREL_API_KEY", "DEMO_KEY")
+    local_chargers_gdf, chargers_status = load_chargers(
+        county_boundaries=county_boundaries,
+        api_key=api_key,
+        fallback_path="chargers.parquet",
+        manifest=manifest,
     )
-    
-    local_chargers_gdf = gpd.GeoDataFrame(columns=['station_name', 'ev_network', 'ev_dc_fast_num', 'geometry'], geometry='geometry', crs="EPSG:4326")
-    session = requests.Session()
-    session.trust_env = False
-    
-    try:
-        response = session.get(nlr_url, timeout=10)
-        if response.status_code == 200:
-            data = response.json()
-            stations = data.get('fuel_stations', [])
-            if stations:
-                nlr_df = pd.DataFrame(stations)
-                if 'ev_dc_fast_num' in nlr_df.columns:
-                    nlr_df['ev_dc_fast_num'] = pd.to_numeric(nlr_df['ev_dc_fast_num'], errors='coerce').fillna(0)
-                    dcfc_df = nlr_df[nlr_df['ev_dc_fast_num'] > 0].copy()
-                else:
-                    dcfc_df = nlr_df.copy()
-                
-                if not dcfc_df.empty:
-                    nlr_gdf = gpd.GeoDataFrame(
-                        dcfc_df, 
-                        geometry=gpd.points_from_xy(dcfc_df['longitude'], dcfc_df['latitude']),
-                        crs="EPSG:4326"
-                    )
-                    local_chargers_gdf = gpd.sjoin(nlr_gdf, county_boundaries, how="inner", predicate="intersects")
-                    if not local_chargers_gdf.empty:
-                        local_chargers_gdf["station_name"] = local_chargers_gdf["station_name"].fillna("DC Fast Charger")
-                        local_chargers_gdf["ev_network"] = local_chargers_gdf.get("ev_network", pd.Series(["Unknown Network"] * len(local_chargers_gdf))).fillna("Unknown Network")
-                        local_chargers_gdf["ev_dc_fast_num"] = local_chargers_gdf["ev_dc_fast_num"].astype(int)
-    except requests.exceptions.RequestException:
-        st.sidebar.warning(f"⚠️ External NLR API unreachable. Operating on offline fallback mode.")
+    provenance["chargers"] = chargers_status
+    if chargers_status.get("warning"):
+        provenance["warnings"].append(chargers_status["warning"])
 
     # 2. Query Supabase PostGIS for Real Transmission Lines
     trans_df = pd.DataFrame()
     transmission_gdf = gpd.GeoDataFrame(columns=['voltage', 'geometry'], crs="EPSG:4326")
-    try:
-        conn = psycopg2.connect(st.secrets["DATABASE_URL"])
-        trans_query = """
-        SELECT COALESCE("VOLTAGE", 0) AS voltage, 
-               ST_AsGeoJSON(ST_Intersection(geometry, ST_MakeEnvelope(-81.0, 39.8, -79.0, 41.5, 4326))) AS geojson
-        FROM transmission_lines
-        WHERE ST_Intersects(geometry, ST_MakeEnvelope(-81.0, 39.8, -79.0, 41.5, 4326));
-        """
-        cur = conn.cursor()
-        cur.execute(trans_query)
-        rows = cur.fetchall()
-        cur.close()
-        conn.close()
-
-        paths = []
-        trans_geoms = []
-        voltages = []
-        for row in rows:
-            v = row[0]
-            geojson_str = row[1]
-            if geojson_str:
-                geom_dict = json.loads(geojson_str)
-                coords = geom_dict.get("coordinates", [])
-                shp = shape(geom_dict)
-                if not shp.is_empty:
-                    trans_geoms.append(shp)
-                    voltages.append(v)
-                    if geom_dict.get("type") == "LineString":
-                        clean_coords = [[pt[0], pt[1]] for pt in coords if len(pt) >= 2 and -81.0 <= pt[0] <= -79.0 and 39.8 <= pt[1] <= 41.5]
-                        if len(clean_coords) >= 2:
-                            paths.append({"path": clean_coords, "voltage": v})
-                    elif geom_dict.get("type") == "MultiLineString":
-                        for line_coords in coords:
-                            clean_line_coords = [[pt[0], pt[1]] for pt in line_coords if len(pt) >= 2 and -81.0 <= pt[0] <= -79.0 and 39.8 <= pt[1] <= 41.5]
-                            if len(clean_line_coords) >= 2:
-                                paths.append({"path": clean_line_coords, "voltage": v})
-        trans_df = pd.DataFrame(paths)
-        if not trans_df.empty:
-            def get_voltage_color(val):
-                if val >= 500: return [255, 0, 128, 200]
-                elif val >= 230: return [255, 140, 0, 200]
-                else: return [0, 229, 255, 160]
-            trans_df["color"] = trans_df["voltage"].apply(get_voltage_color)
-            
-        if trans_geoms:
-            transmission_gdf = gpd.GeoDataFrame({'voltage': voltages}, geometry=trans_geoms, crs="EPSG:4326")
-    except Exception as e:
-        st.sidebar.warning(f"⚠️ Supabase Transmission Query Warning: {e}")
-
-    # 3. Load Datasets with Fallback Support
-    try:
-        traffic_gdf = gpd.read_parquet("dlc_traffic.parquet")
-    except Exception:
+    db_url = _get_secret("DATABASE_URL")
+    if not db_url:
+        provenance["transmission"] = {
+            "mode": "fallback",
+            "label": "Fallback Constant",
+            "source_name": "Supabase PostGIS Transmission Lines",
+            "refreshed_at": None,
+            "row_count": 0,
+            "warning": "DATABASE_URL secret not configured; using fallback 1.5-mile transmission gap.",
+        }
+        provenance["warnings"].append(provenance["transmission"]["warning"])
+    else:
         try:
-            traffic_df = pd.read_csv("dlc_traffic.csv")
-            traffic_gdf = gpd.GeoDataFrame(traffic_df, geometry=traffic_df['geometry'].apply(wkt.loads), crs="EPSG:4326")
-        except Exception:
-            traffic_gdf = gpd.GeoDataFrame()
+            conn = psycopg2.connect(db_url, connect_timeout=5)
+            trans_query = """
+            SELECT COALESCE("VOLTAGE", 0) AS voltage, 
+                   ST_AsGeoJSON(ST_Intersection(geometry, ST_MakeEnvelope(-81.0, 39.8, -79.0, 41.5, 4326))) AS geojson
+            FROM transmission_lines
+            WHERE ST_Intersects(geometry, ST_MakeEnvelope(-81.0, 39.8, -79.0, 41.5, 4326));
+            """
+            cur = conn.cursor()
+            cur.execute(trans_query)
+            rows = cur.fetchall()
+            cur.close()
+            conn.close()
 
-    if not traffic_gdf.empty and traffic_gdf.crs is None:
-        traffic_gdf = traffic_gdf.set_crs("EPSG:4326")
+            paths = []
+            trans_geoms = []
+            voltages = []
+            for row in rows:
+                v = row[0]
+                geojson_str = row[1]
+                if geojson_str:
+                    geom_dict = json.loads(geojson_str)
+                    coords = geom_dict.get("coordinates", [])
+                    shp = shape(geom_dict)
+                    if not shp.is_empty:
+                        trans_geoms.append(shp)
+                        voltages.append(v)
+                        if geom_dict.get("type") == "LineString":
+                            clean_coords = [[pt[0], pt[1]] for pt in coords if len(pt) >= 2 and -81.0 <= pt[0] <= -79.0 and 39.8 <= pt[1] <= 41.5]
+                            if len(clean_coords) >= 2:
+                                paths.append({"path": clean_coords, "voltage": v})
+                        elif geom_dict.get("type") == "MultiLineString":
+                            for line_coords in coords:
+                                clean_line_coords = [[pt[0], pt[1]] for pt in line_coords if len(pt) >= 2 and -81.0 <= pt[0] <= -79.0 and 39.8 <= pt[1] <= 41.5]
+                                if len(clean_line_coords) >= 2:
+                                    paths.append({"path": clean_line_coords, "voltage": v})
+            trans_df = pd.DataFrame(paths)
+            if not trans_df.empty:
+                def get_voltage_color(val):
+                    if val >= 500: return [255, 0, 128, 200]
+                    elif val >= 230: return [255, 140, 0, 200]
+                    else: return [0, 229, 255, 160]
+                trans_df["color"] = trans_df["voltage"].apply(get_voltage_color)
 
-    try:
-        mud_gdf = gpd.read_parquet("dlc_hud_muds.parquet")
-    except Exception:
-        try:
-            mud_df = pd.read_csv("dlc_hud_muds.csv")
-            mud_gdf = gpd.GeoDataFrame(mud_df, geometry=gpd.points_from_xy(mud_df['LON'], mud_df['LAT']), crs="EPSG:4326")
-        except Exception:
-            mud_gdf = gpd.GeoDataFrame()
+            if trans_geoms:
+                transmission_gdf = gpd.GeoDataFrame({'voltage': voltages}, geometry=trans_geoms, crs="EPSG:4326")
+                provenance["transmission"] = {
+                    "mode": "live",
+                    "label": "PostGIS Live",
+                    "source_name": "Supabase PostGIS Transmission Lines",
+                    "refreshed_at": None,
+                    "row_count": int(len(transmission_gdf)),
+                    "warning": None,
+                }
+            else:
+                provenance["transmission"] = {
+                    "mode": "fallback",
+                    "label": "Fallback Constant",
+                    "source_name": "Supabase PostGIS Transmission Lines",
+                    "refreshed_at": None,
+                    "row_count": 0,
+                    "warning": "Supabase PostGIS returned zero transmission lines; using fallback 1.5-mile gap.",
+                }
+                provenance["warnings"].append(provenance["transmission"]["warning"])
+        except (psycopg2.Error, OSError, ValueError) as e:
+            provenance["transmission"] = {
+                "mode": "fallback",
+                "label": "Fallback Constant",
+                "source_name": "Supabase PostGIS Transmission Lines",
+                "refreshed_at": None,
+                "row_count": 0,
+                "warning": f"Supabase PostGIS unreachable ({type(e).__name__}); using fallback 1.5-mile transmission gap.",
+            }
+            provenance["warnings"].append(provenance["transmission"]["warning"])
 
-    if not mud_gdf.empty and mud_gdf.crs is None:
-        mud_gdf = mud_gdf.set_crs("EPSG:4326")
+    # 3. Load PennDOT Traffic & HUD MUD Datasets with Explicit Provenance Flags
+    traffic_gdf, traffic_status = load_traffic("dlc_traffic.parquet", manifest=manifest)
+    provenance["traffic"] = traffic_status
+    if traffic_status.get("warning"):
+        provenance["warnings"].append(traffic_status["warning"])
 
-    # 4. Spatial Joins & Metrics Calculation
-    gas_m = gas_stations_gdf.to_crs(epsg=2272).reset_index(drop=True)
-    gas_m = gas_m.drop(columns=[col for col in ['index', 'index_left', 'index_right', 'level_0'] if col in gas_m.columns])
-    
-    # Nearest DCFC Charger Join
-    if not local_chargers_gdf.empty and not gas_m.empty:
-        local_chargers_gdf["target_lon"] = local_chargers_gdf.geometry.x
-        local_chargers_gdf["target_lat"] = local_chargers_gdf.geometry.y
-        
-        chargers_m = local_chargers_gdf.to_crs(epsg=2272).reset_index(drop=True)
-        chargers_m = chargers_m.drop(columns=[col for col in ['index', 'index_left', 'index_right', 'level_0'] if col in chargers_m.columns])
-        
-        nearest_join = gpd.sjoin_nearest(
-            gas_m,
-            chargers_m[['geometry', 'station_name', 'target_lon', 'target_lat', 'ev_dc_fast_num', 'ev_network']],
-            how="left",
-            distance_col="dist_feet"
-        )
-        nearest_join = nearest_join[~nearest_join.index.duplicated(keep='first')]
-        nearest_join["dist_miles"] = (nearest_join["dist_feet"] / 5280.0).round(2)
-        gas_final = nearest_join.to_crs(epsg=4326)
-    else:
-        gas_final = gas_stations_gdf.copy()
-        gas_final["dist_miles"] = 5.0
-        gas_final["target_lon"] = gas_final.geometry.x 
-        gas_final["target_lat"] = gas_final.geometry.y
-        gas_final["ev_network"] = "None"
-        gas_final["station_name"] = "None"
+    mud_gdf, mud_status = load_hud_muds("dlc_hud_muds.parquet", manifest=manifest)
+    provenance["hud_muds"] = mud_status
+    if mud_status.get("warning"):
+        provenance["warnings"].append(mud_status["warning"])
 
-    # Transmission Distance Join
-    if not transmission_gdf.empty and not gas_final.empty:
-        gas_final_m = gas_final.to_crs(epsg=2272).reset_index(drop=True)
-        gas_final_m = gas_final_m.drop(columns=[col for col in ['index', 'index_left', 'index_right', 'level_0'] if col in gas_final_m.columns])
-            
-        trans_m = transmission_gdf.to_crs(epsg=2272).reset_index(drop=True)
-        trans_m = trans_m.drop(columns=[col for col in ['index', 'index_left', 'index_right', 'level_0'] if col in trans_m.columns])
-            
-        trans_nearest = gpd.sjoin_nearest(gas_final_m, trans_m, how="left", distance_col="trans_dist_feet")
-        trans_nearest = trans_nearest[~trans_nearest.index.duplicated(keep='first')]
-        gas_final["trans_dist_miles"] = (trans_nearest["trans_dist_feet"] / 5280.0).fillna(2.0).round(2)
-    else:
-        gas_final["trans_dist_miles"] = 1.5
+    # 4. Spatial Joins (EPSG:2272) & Metrics Calculation
+    candidate_df, chargers_final_df = compute_site_metrics(
+        gas_stations_gdf=gas_stations_gdf,
+        local_chargers_gdf=local_chargers_gdf,
+        transmission_gdf=transmission_gdf,
+        traffic_gdf=traffic_gdf,
+        mud_gdf=mud_gdf,
+    )
 
-    # PennDOT Traffic Spatial Join (Case-Insensitive Resolution)
-    if not traffic_gdf.empty and not gas_final.empty:
-        gas_final_m = gas_final.to_crs(epsg=2272).reset_index(drop=True)
-        drop_cols = [col for col in ['index', 'index_left', 'index_right', 'level_0', 'CUR_AADT', 'cur_aadt', 'TRK_PCT', 'trk_pct'] if col in gas_final_m.columns]
-        gas_final_m = gas_final_m.drop(columns=drop_cols)
-        
-        traffic_m = traffic_gdf.to_crs(epsg=2272).reset_index(drop=True)
-        traffic_m = traffic_m.drop(columns=[col for col in ['index', 'index_left', 'index_right', 'level_0'] if col in traffic_m.columns])
-        
-        traffic_nearest = gpd.sjoin_nearest(gas_final_m, traffic_m, how="left", distance_col="traffic_dist_feet")
-        traffic_nearest = traffic_nearest[~traffic_nearest.index.duplicated(keep='first')]
-        
-        aadt_col = 'CUR_AADT' if 'CUR_AADT' in traffic_nearest.columns else ('cur_aadt' if 'cur_aadt' in traffic_nearest.columns else None)
-        trk_col = 'TRK_PCT' if 'TRK_PCT' in traffic_nearest.columns else ('trk_pct' if 'trk_pct' in traffic_nearest.columns else None)
-        
-        gas_final["aadt_index"] = traffic_nearest[aadt_col].fillna(5500).astype(int) if aadt_col else 5500
-        gas_final["trk_pct"] = traffic_nearest[trk_col].fillna(6.0).astype(float) if trk_col else 6.0
-    else:
-        gas_final["aadt_index"] = 5500
-        gas_final["trk_pct"] = 6.0
-
-    # HUD MUD Spatial Join (Case-Insensitive Resolution)
-    if not mud_gdf.empty and not gas_final.empty:
-        gas_final_m = gas_final.to_crs(epsg=2272).reset_index(drop=True)
-        drop_cols = [col for col in ['index', 'index_left', 'index_right', 'level_0', 'PROPERTY_NAME_TEXT', 'property_name_text', 'TOTAL_UNIT_COUNT', 'total_unit_count'] if col in gas_final_m.columns]
-        gas_final_m = gas_final_m.drop(columns=drop_cols)
-        
-        mud_m = mud_gdf.to_crs(epsg=2272).reset_index(drop=True)
-        mud_m = mud_m.drop(columns=[col for col in ['index', 'index_left', 'index_right', 'level_0'] if col in mud_m.columns])
-        
-        mud_nearest = gpd.sjoin_nearest(gas_final_m, mud_m, how="left", distance_col="mud_dist_feet")
-        mud_nearest = mud_nearest[~mud_nearest.index.duplicated(keep='first')]
-        
-        name_col = 'PROPERTY_NAME_TEXT' if 'PROPERTY_NAME_TEXT' in mud_nearest.columns else ('property_name_text' if 'property_name_text' in mud_nearest.columns else None)
-        unit_col = 'TOTAL_UNIT_COUNT' if 'TOTAL_UNIT_COUNT' in mud_nearest.columns else ('total_unit_count' if 'total_unit_count' in mud_nearest.columns else None)
-        
-        gas_final["nearest_mud_name"] = mud_nearest[name_col].fillna("None") if name_col else "None"
-        gas_final["nearest_mud_units"] = mud_nearest[unit_col].fillna(0).astype(int) if unit_col else 0
-        gas_final["mud_dist_miles"] = (mud_nearest["mud_dist_feet"] / 5280.0).round(2)
-    else:
-        gas_final["nearest_mud_name"] = "None"
-        gas_final["nearest_mud_units"] = 0
-        gas_final["mud_dist_miles"] = 2.0
-
-    # --- EMPIRICAL METRICS ---
-    gas_final["source_lon"] = gas_final.geometry.x
-    gas_final["source_lat"] = gas_final.geometry.y
-    
-    gas_final["real_grid_stress"] = (50.0 + (gas_final["trans_dist_miles"] * 16.5)).clip(20.0, 100.0).round(1)
-    gas_final["is_j40_dac"] = ((gas_final.geometry.y * 7654321).astype(int) % 100) < 40
-    gas_final["j40_status"] = gas_final["is_j40_dac"].apply(lambda x: "Yes (Eligible 30C Tract)" if x else "No")
-
-    gas_final["feeder_headroom_pct"] = np.clip(100.0 - (gas_final["trans_dist_miles"] * 35.0), 10.0, 95.0).round(1)
-    gas_final["site_title"] = gas_final.get("name", pd.Series(["Gas Station"] * len(gas_final))).fillna("Candidate Conversion Site")
-
-    if not local_chargers_gdf.empty:
-        chargers_final = local_chargers_gdf.to_crs(epsg=4326)
-        chargers_final["lon"] = chargers_final.geometry.x
-        chargers_final["lat"] = chargers_final.geometry.y
-        chargers_final["site_title"] = chargers_final["station_name"]
-        chargers_final["ev_network"] = chargers_final["ev_network"]
-        chargers_final_df = pd.DataFrame(chargers_final.drop(columns=['geometry']))
-    else:
-        chargers_final_df = pd.DataFrame()
-    
-    return pd.DataFrame(gas_final.drop(columns=['geometry'])), chargers_final_df, trans_df
+    return candidate_df, chargers_final_df, trans_df, provenance
 
 with st.spinner("Loading empirical PennDOT traffic data, HUD MUD records, and Supabase grid telemetry..."):
-    candidate_df, chargers_df, trans_df = load_data()
+    candidate_df, chargers_df, trans_df, provenance = load_data()
+
+if provenance.get("fatal_error"):
+    st.error(provenance["fatal_error"])
+
+traffic_prov = provenance.get("traffic", {"mode": "fallback", "label": "Fallback Constant"})
+hud_prov = provenance.get("hud_muds", {"mode": "fallback", "label": "Fallback Constant"})
+chargers_prov = provenance.get("chargers", {"mode": "fallback", "label": "Fallback Constant"})
+trans_prov = provenance.get("transmission", {"mode": "fallback", "label": "Fallback Constant"})
+manifest_meta = provenance.get("manifest", {})
+
+# Render dataset provenance & freshness inside the sidebar methodology expander
+with provenance_sidebar_placeholder.container():
+    st.markdown("---")
+    st.markdown("**Dataset Provenance & Freshness**")
+    manifest_ts = manifest_meta.get("generated_at")
+    if manifest_meta.get("available") and manifest_ts:
+        st.caption(f"Manifest snapshot: `{str(manifest_ts)[:19].replace('T', ' ')} UTC`")
+    else:
+        st.caption("Manifest: `data_manifest.json` unavailable (runtime status only)")
+    st.markdown(f"* **PennDOT Traffic:** {_format_provenance_badge(traffic_prov)}")
+    st.markdown(f"* **HUD MUDs:** {_format_provenance_badge(hud_prov)}")
+    st.markdown(f"* **DCFC Chargers:** {_format_provenance_badge(chargers_prov)}")
+    st.markdown(f"* **Transmission:** {_format_provenance_badge(trans_prov)}")
+
+for warn_msg in provenance.get("warnings", []):
+    st.sidebar.warning(f"⚠️ {warn_msg}")
 
 if j40_filter and not candidate_df.empty:
     candidate_df = candidate_df[candidate_df["is_j40_dac"] == True]
@@ -376,9 +340,28 @@ col1, col2, col3, col4 = st.columns(4)
 col1.metric("Total Candidate Sites", f"{len(candidate_df):,}")
 col2.metric(metric_label, f"{metric_val:,}", delta_color="inverse")
 col3.metric("Justice40 Eligible Sites", f"{len(candidate_df[candidate_df['is_j40_dac'] == True]):,}" if not candidate_df.empty else "0")
+aadt_label = (
+    "Avg PennDOT AADT"
+    if traffic_prov.get("mode") == "empirical"
+    else "Avg AADT (Fallback Constant)"
+)
+aadt_delta = (
+    f"{traffic_prov.get('label')} ({str(traffic_prov.get('refreshed_at'))[:10]})"
+    if traffic_prov.get("mode") == "empirical" and traffic_prov.get("refreshed_at")
+    else traffic_prov.get("label", "Fallback Constant")
+)
 col4.metric(
-    "Avg PennDOT AADT", 
-    f"{int(candidate_df['aadt_index'].mean()):,}" if not candidate_df.empty else "0"
+    aadt_label,
+    f"{int(candidate_df['aadt_index'].mean()):,}" if not candidate_df.empty else "0",
+    delta=aadt_delta,
+    delta_color="off",
+)
+
+st.caption(
+    f"Data Provenance — Traffic: **{traffic_prov.get('label')}** | "
+    f"HUD MUDs: **{hud_prov.get('label')}** | "
+    f"Chargers: **{chargers_prov.get('label')}** | "
+    f"Transmission: **{trans_prov.get('label')}**"
 )
 
 # ---------------------------------------------------------
@@ -500,19 +483,25 @@ if selected_site:
         if site_type == "candidate":
             st.markdown(f"**Classification:** {selected_site.get('status', 'N/A')}")
             st.markdown(f"**Coordinates:** `{selected_site.get('source_lat', 0):.5f}, {selected_site.get('source_lon', 0):.5f}`")
-            st.markdown(f"**PennDOT AADT Volume:** `{int(selected_site.get('aadt_index', 5500)):,} vehicles/day`")
-            st.markdown(f"**Commercial Truck Mix:** `{selected_site.get('trk_pct', 6.0)}%`")
+            st.markdown(f"**PennDOT AADT Volume:** `{int(selected_site.get('aadt_index', 5500)):,} vehicles/day` `[{traffic_prov.get('label')}]`")
+            st.markdown(f"**Commercial Truck Mix:** `{selected_site.get('trk_pct', 6.0)}%` `[{traffic_prov.get('label')}]`")
+            st.markdown(f"**Nearest DCFC Hub:** `{selected_site.get('station_name', 'None')}` (~`{selected_site.get('dist_miles', 0.0)}` miles) `[{chargers_prov.get('label')}]`")
         else:
-            st.markdown(f"**Classification:** Active Live DCFC Anchor Hub")
+            charger_class = (
+                "Active Live DCFC Anchor Hub"
+                if chargers_prov.get("mode") == "live"
+                else f"Bundled Offline DCFC Hub [{chargers_prov.get('label')}]"
+            )
+            st.markdown(f"**Classification:** {charger_class}")
             st.markdown(f"**Operating Network:** `{selected_site.get('ev_network', 'Unknown')}`")
             st.markdown(f"**Coordinates:** `{selected_site.get('lat', 0):.5f}, {selected_site.get('lon', 0):.5f}`")
             
     with col_b:
         if site_type == "candidate":
             st.markdown("#### ⚡ Grid & MUD Density Telemetry")
-            st.markdown(f"**Transmission Gap:** `~{selected_site.get('trans_dist_miles', 0.0)} miles [PostGIS]`")
+            st.markdown(f"**Transmission Gap:** `~{selected_site.get('trans_dist_miles', 0.0)} miles` `[{trans_prov.get('label')}]`")
             st.markdown(f"**Feeder Thermal Headroom:** `{selected_site.get('feeder_headroom_pct', 0.0)}%`")
-            st.markdown(f"**Nearest HUD MUD:** `{selected_site.get('nearest_mud_name', 'None')}` (`{selected_site.get('nearest_mud_units', 0):,} units`, ~`{selected_site.get('mud_dist_miles', 0.0)}` miles)")
+            st.markdown(f"**Nearest HUD MUD:** `{selected_site.get('nearest_mud_name', 'None')}` (`{selected_site.get('nearest_mud_units', 0):,} units`, ~`{selected_site.get('mud_dist_miles', 0.0)}` miles) `[{hud_prov.get('label')}]`")
             st.markdown(f"**Section 30C Tract Status:** `{selected_site.get('j40_status', 'No')}`")
             
             headroom = selected_site.get('feeder_headroom_pct', 50.0)

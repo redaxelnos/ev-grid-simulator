@@ -6,10 +6,12 @@ import numpy as np
 import requests
 import psycopg2
 import json
+import logging
 import warnings
 from shapely.geometry import shape
 from shapely import wkt
 
+logger = logging.getLogger(__name__)
 warnings.filterwarnings('ignore')
 
 # ---------------------------------------------------------
@@ -84,16 +86,18 @@ def load_data():
         county_boundaries = gpd.read_parquet("county_boundaries.parquet")
         if county_boundaries.crs is None:
             county_boundaries = county_boundaries.set_crs("EPSG:4326")
-    except Exception as e:
-        st.error(f"Error loading county_boundaries.parquet: {e}")
+    except Exception:
+        logger.error("Failed to load county boundaries dataset", exc_info=True)
+        st.error("Unable to load county boundary data. Please try again later.")
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
         
     try:
         gas_stations_gdf = gpd.read_parquet("gas_stations.parquet")
         if gas_stations_gdf.crs is None:
             gas_stations_gdf = gas_stations_gdf.set_crs("EPSG:4326")
-    except Exception as e:
-        st.error(f"Error loading gas_stations.parquet: {e}")
+    except Exception:
+        logger.error("Failed to load gas stations dataset", exc_info=True)
+        st.error("Unable to load candidate site data. Please try again later.")
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
 
     # 1. Fetch NREL Chargers
@@ -183,8 +187,9 @@ def load_data():
             
         if trans_geoms:
             transmission_gdf = gpd.GeoDataFrame({'voltage': voltages}, geometry=trans_geoms, crs="EPSG:4326")
-    except Exception as e:
-        st.sidebar.warning(f"⚠️ Supabase Transmission Query Warning: {e}")
+    except Exception:
+        logger.warning("Supabase transmission query failed", exc_info=True)
+        st.sidebar.warning("⚠️ Transmission line data is temporarily unavailable. Using default transmission distance estimates.")
 
     # 3. Load Datasets with Fallback Support
     try:

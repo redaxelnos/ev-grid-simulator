@@ -8,6 +8,10 @@ import pandas as pd
 import psycopg2
 from shapely.geometry import shape
 from data_loader import (
+    NREL_ALL_URL,
+    NREL_NEAREST_URL,
+    build_nrel_request,
+    compute_footprint_search_circle,
     compute_site_metrics,
     load_chargers,
     load_hud_muds,
@@ -27,11 +31,6 @@ from a11y_helpers import (
     render_heading,
     render_semantic_list,
     render_viz_summary,
-)
-from a11y_controls import (
-    render_map_navigation_controls,
-    render_synced_selectbox,
-    sync_selection_from_map,
 )
 from ui_theme import get_pydeck_tooltip_style, inject_accessible_theme
 
@@ -114,21 +113,15 @@ with st.sidebar.expander("Methodology & Critical Context", expanded=True):
         "Prioritizes federal clean energy investments in Disadvantaged Communities (DACs) to ensure equitable grid expansion.",
     ])
 
-    **Empirical Data Integration & Live Provenance**
-    *   **PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties.
-    *   **HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand.
-    *   **NREL/NLR DCFC Network (`chargers.parquet` fallback):** Queries live PA DCFC hubs with automatic fallback to the bundled offline snapshot when unreachable.
-    *   **Supabase PostGIS Transmission:** Calculates true physical distances to high-voltage transmission lines.
-    *   **Section 30C Tax Credits:** Applies statutory IRS Alternative Fuel Vehicle Refueling Property Credit rules.
-    """)
-    provenance_sidebar_placeholder = st.empty()
-    render_heading("Empirical Data Integration (Zero Proxy)", level=3, visual_level="compact")
+    render_heading("Empirical Data Integration & Live Provenance", level=3, visual_level="compact")
     render_semantic_list([
         "**PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties.",
         "**HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand.",
+        "**NREL/NLR DCFC Network (`chargers.parquet` fallback):** Queries live PA DCFC hubs with automatic fallback to the bundled offline snapshot when unreachable.",
         "**Supabase PostGIS Transmission:** Calculates true physical distances to high-voltage transmission lines.",
         "**Section 30C Tax Credits:** Applies statutory IRS Alternative Fuel Vehicle Refueling Property Credit rules.",
     ])
+    provenance_sidebar_placeholder = st.empty()
 
 st.sidebar.markdown("---")
 render_heading("Spatial Parameters", level=2, emoji="📐", sidebar=True)
@@ -140,88 +133,6 @@ camera_bearing = st.sidebar.slider("Camera Rotation", min_value=-180, max_value=
 # Live Data Fetch & Empirical Processing Pipeline
 # ---------------------------------------------------------
 @st.cache_data(ttl=3600)
-NREL_NEAREST_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1/nearest.json"
-NREL_ALL_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
-
-
-def compute_footprint_search_circle(county_boundaries, buffer_miles=5.0):
-    """Compute (latitude, longitude, radius_miles) enclosing county_boundaries."""
-    if county_boundaries is None or county_boundaries.empty or "geometry" not in county_boundaries:
-        return None
-
-    valid_boundaries = county_boundaries[
-        county_boundaries.geometry.notna() & ~county_boundaries.geometry.is_empty
-    ]
-    if valid_boundaries.empty:
-        return None
-
-    if valid_boundaries.crs is None:
-        valid_boundaries = valid_boundaries.set_crs("EPSG:4326")
-
-    boundaries_4326 = valid_boundaries.to_crs("EPSG:4326")
-    union_geom = (
-        boundaries_4326.geometry.union_all()
-        if hasattr(boundaries_4326.geometry, "union_all")
-        else boundaries_4326.geometry.unary_union
-    )
-    if union_geom is None or union_geom.is_empty:
-        return None
-
-    centroid_4326 = union_geom.centroid
-    if not (np.isfinite(centroid_4326.x) and np.isfinite(centroid_4326.y)):
-        return None
-
-    boundaries_2272 = boundaries_4326.to_crs(epsg=2272)
-    centroid_2272 = gpd.GeoSeries([centroid_4326], crs="EPSG:4326").to_crs(epsg=2272).iloc[0]
-    minx, miny, maxx, maxy = boundaries_2272.total_bounds
-    if not np.all(np.isfinite([minx, miny, maxx, maxy, centroid_2272.x, centroid_2272.y])):
-        return None
-
-    max_corner_feet = max(
-        np.hypot(centroid_2272.x - x, centroid_2272.y - y)
-        for x in (minx, maxx)
-        for y in (miny, maxy)
-    )
-    if not np.isfinite(max_corner_feet) or max_corner_feet <= 0:
-        return None
-
-    radius_miles = (max_corner_feet / 5280.0) + buffer_miles
-    if not np.isfinite(radius_miles) or radius_miles <= 0:
-        return None
-
-    return (
-        round(float(centroid_4326.y), 6),
-        round(float(centroid_4326.x), 6),
-        round(float(radius_miles), 2),
-    )
-
-
-def build_nrel_request(api_key, county_boundaries, buffer_miles=5.0):
-    """Build NREL endpoint URL and query params for active local DCFC stations."""
-    search_circle = compute_footprint_search_circle(county_boundaries, buffer_miles=buffer_miles)
-    if search_circle is not None:
-        latitude, longitude, radius_miles = search_circle
-        return NREL_NEAREST_URL, {
-            "api_key": api_key,
-            "fuel_type": "ELEC",
-            "ev_charging_level": "dc_fast",
-            "status": "E",
-            "latitude": latitude,
-            "longitude": longitude,
-            "radius": radius_miles,
-            "limit": "all",
-        }
-
-    return NREL_ALL_URL, {
-        "api_key": api_key,
-        "fuel_type": "ELEC",
-        "state": "PA",
-        "ev_charging_level": "dc_fast",
-        "status": "E",
-    }
-
-
-@st.cache_data
 def load_data():
     manifest = load_manifest("data_manifest.json")
     provenance = {
@@ -258,44 +169,6 @@ def load_data():
     provenance["chargers"] = chargers_status
     if chargers_status.get("warning"):
         provenance["warnings"].append(chargers_status["warning"])
-    except Exception as e:
-        st.error(f"Error loading gas_stations.parquet: {e}")
-        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
-
-    # 1. Fetch NREL Chargers
-    api_key = st.secrets.get("NREL_API_KEY", "ZKe4KCw4IyoPLtafYKWb6uPdDipAx9To9tOTQGry")
-    nlr_url, nlr_params = build_nrel_request(api_key, county_boundaries)
-    
-    local_chargers_gdf = gpd.GeoDataFrame(columns=['station_name', 'ev_network', 'ev_dc_fast_num', 'geometry'], geometry='geometry', crs="EPSG:4326")
-    session = requests.Session()
-    session.trust_env = False
-    
-    try:
-        response = session.get(nlr_url, params=nlr_params, timeout=10)
-        if response.status_code == 200:
-            data = response.json()
-            stations = data.get('fuel_stations', [])
-            if stations:
-                nlr_df = pd.DataFrame(stations)
-                if 'ev_dc_fast_num' in nlr_df.columns:
-                    nlr_df['ev_dc_fast_num'] = pd.to_numeric(nlr_df['ev_dc_fast_num'], errors='coerce').fillna(0)
-                    dcfc_df = nlr_df[nlr_df['ev_dc_fast_num'] > 0].copy()
-                else:
-                    dcfc_df = nlr_df.copy()
-                
-                if not dcfc_df.empty:
-                    nlr_gdf = gpd.GeoDataFrame(
-                        dcfc_df, 
-                        geometry=gpd.points_from_xy(dcfc_df['longitude'], dcfc_df['latitude']),
-                        crs="EPSG:4326"
-                    )
-                    local_chargers_gdf = gpd.sjoin(nlr_gdf, county_boundaries, how="inner", predicate="intersects")
-                    if not local_chargers_gdf.empty:
-                        local_chargers_gdf["station_name"] = local_chargers_gdf["station_name"].fillna("DC Fast Charger")
-                        local_chargers_gdf["ev_network"] = local_chargers_gdf.get("ev_network", pd.Series(["Unknown Network"] * len(local_chargers_gdf))).fillna("Unknown Network")
-                        local_chargers_gdf["ev_dc_fast_num"] = local_chargers_gdf["ev_dc_fast_num"].astype(int)
-    except requests.exceptions.RequestException:
-        st.sidebar.warning("External NLR API unreachable. Operating on offline fallback mode.")
 
     # 2. Query Supabase PostGIS for Real Transmission Lines
     trans_df = pd.DataFrame()
@@ -312,71 +185,6 @@ def load_data():
         }
         provenance["warnings"].append(provenance["transmission"]["warning"])
     else:
-    try:
-        conn = psycopg2.connect(st.secrets["DATABASE_URL"])
-        trans_query = """
-        SELECT COALESCE("VOLTAGE", 0) AS voltage, 
-               ST_AsGeoJSON(ST_Intersection(geometry, ST_MakeEnvelope(-81.0, 39.8, -79.0, 41.5, 4326))) AS geojson
-        FROM transmission_lines
-        WHERE ST_Intersects(geometry, ST_MakeEnvelope(-81.0, 39.8, -79.0, 41.5, 4326));
-        """
-        cur = conn.cursor()
-        cur.execute(trans_query)
-        rows = cur.fetchall()
-        cur.close()
-        conn.close()
-
-        paths = []
-        trans_geoms = []
-        voltages = []
-        for row in rows:
-            v = row[0]
-            geojson_str = row[1]
-            if geojson_str:
-                geom_dict = json.loads(geojson_str)
-                coords = geom_dict.get("coordinates", [])
-                shp = shape(geom_dict)
-                if not shp.is_empty:
-                    trans_geoms.append(shp)
-                    voltages.append(v)
-                    if geom_dict.get("type") == "LineString":
-                        clean_coords = [[pt[0], pt[1]] for pt in coords if len(pt) >= 2 and -81.0 <= pt[0] <= -79.0 and 39.8 <= pt[1] <= 41.5]
-                        if len(clean_coords) >= 2:
-                            paths.append({"path": clean_coords, "voltage": v})
-                    elif geom_dict.get("type") == "MultiLineString":
-                        for line_coords in coords:
-                            clean_line_coords = [[pt[0], pt[1]] for pt in line_coords if len(pt) >= 2 and -81.0 <= pt[0] <= -79.0 and 39.8 <= pt[1] <= 41.5]
-                            if len(clean_line_coords) >= 2:
-                                paths.append({"path": clean_line_coords, "voltage": v})
-        trans_df = pd.DataFrame(paths)
-        if not trans_df.empty:
-            def get_voltage_color(val):
-                if val >= 500: return [255, 0, 128, 200]
-                elif val >= 230: return [255, 140, 0, 200]
-                else: return [0, 229, 255, 160]
-            trans_df["color"] = trans_df["voltage"].apply(get_voltage_color)
-            
-        if trans_geoms:
-            transmission_gdf = gpd.GeoDataFrame({'voltage': voltages}, geometry=trans_geoms, crs="EPSG:4326")
-    except Exception as e:
-        st.sidebar.warning(f"Supabase Transmission Query Warning: {e}")
-
-    # 3. Load Datasets with Fallback Support
-    try:
-        traffic_gdf = gpd.read_parquet("dlc_traffic.parquet")
-    except Exception:
-        try:
-            traffic_df = pd.read_csv("dlc_traffic.csv")
-            traffic_gdf = gpd.GeoDataFrame(traffic_df, geometry=traffic_df['geometry'].apply(wkt.loads), crs="EPSG:4326")
-        except Exception:
-            traffic_gdf = gpd.GeoDataFrame()
-
-    if not traffic_gdf.empty and traffic_gdf.crs is None:
-        traffic_gdf = traffic_gdf.set_crs("EPSG:4326")
-
-    try:
-        mud_gdf = gpd.read_parquet("dlc_hud_muds.parquet")
-    except Exception:
         try:
             conn = psycopg2.connect(db_url, connect_timeout=5)
             trans_query = """
@@ -579,10 +387,6 @@ st.caption(
     f"HUD MUDs: **{hud_prov.get('label')}** | "
     f"Chargers: **{chargers_prov.get('label')}** | "
     f"Transmission: **{trans_prov.get('label')}**"
-col3.metric("Justice40 Eligible Sites", f"{j40_eligible_count:,}")
-col4.metric(
-    "Avg PennDOT AADT", 
-    f"{avg_aadt_val:,}"
 )
 
 if candidate_df.empty:
@@ -886,7 +690,6 @@ active_site_id = sync_selection_from_map(
 # ---------------------------------------------------------
 st.markdown("---")
 render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, visual_level=3, emoji="📋")
-render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, emoji="📋")
 
 chosen_site_id = render_synced_selectbox(
     label="Site Selector (Search Candidate Gas Stations & Active Charger Hubs)",
@@ -934,10 +737,8 @@ if selected_site:
             
     with col_b:
         if site_type == "candidate":
-            st.markdown("#### ⚡ Grid & MUD Density Telemetry")
-            st.markdown(f"**Transmission Gap:** `~{selected_site.get('trans_dist_miles', 0.0)} miles` `[{trans_prov.get('label')}]`")
             render_heading("Grid & MUD Density Telemetry", level=4, emoji="⚡")
-            st.markdown(f"**Transmission Gap:** `~{selected_site.get('trans_dist_miles', 0.0)} miles [PostGIS]`")
+            st.markdown(f"**Transmission Gap:** `~{selected_site.get('trans_dist_miles', 0.0)} miles` `[{trans_prov.get('label')}]`")
             st.markdown(f"**Feeder Thermal Headroom:** `{selected_site.get('feeder_headroom_pct', 0.0)}%`")
             st.markdown(f"**Nearest HUD MUD:** `{selected_site.get('nearest_mud_name', 'None')}` (`{selected_site.get('nearest_mud_units', 0):,} units`, ~`{selected_site.get('mud_dist_miles', 0.0)}` miles) `[{hud_prov.get('label')}]`")
             st.markdown(f"**Section 30C Tract Status:** `{selected_site.get('j40_status', 'No')}`")

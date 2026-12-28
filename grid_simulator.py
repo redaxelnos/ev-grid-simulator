@@ -28,6 +28,11 @@ from a11y_helpers import (
     render_viz_summary,
 )
 from data_loader import compute_site_metrics, load_manifest
+from tract_eligibility import (
+    DEFAULT_VINTAGE,
+    calculate_section_30c_credit,
+    load_tract_dataset,
+)
 from ui_theme import get_pydeck_tooltip_style, inject_accessible_theme
 
 logger = logging.getLogger(__name__)
@@ -115,7 +120,6 @@ def _default_dataset_status() -> dict:
         },
     }
 
-
 def _load_bundled_chargers(parquet_path="chargers.parquet"):
     """Load bundled offline DCFC snapshot from chargers.parquet."""
     try:
@@ -190,7 +194,6 @@ def _load_hud_muds(parquet_path="dlc_hud_muds.parquet", csv_path="dlc_hud_muds.c
             return mud_gdf, f"Loaded {len(mud_gdf)} HUD MUD records from {csv_path}"
         except Exception as exc:
             return gpd.GeoDataFrame(), f"HUD MUD dataset unavailable ({type(exc).__name__})"
-
 
 def _load_traffic(parquet_path="dlc_traffic.parquet", csv_path="dlc_traffic.csv"):
     """Load PennDOT traffic GeoParquet when geometry is present, else return empty GeoDataFrame."""
@@ -331,7 +334,6 @@ def load_data():
         dataset_status["error"] = msg
         dataset_status["fatal_error"] = msg
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), dataset_status
-
     try:
         gas_stations_gdf = gpd.read_parquet("gas_stations.parquet")
         if gas_stations_gdf.crs is None:
@@ -360,12 +362,14 @@ def load_data():
         )
         dataset_status["warnings"].append(nrel_failure_reason)
     else:
+        nlr_url, nlr_params = build_nrel_request(api_key, county_boundaries)
+        nlr_params.pop("api_key", None)
         session = requests.Session()
         session.trust_env = False
         try:
             response = session.get(
-                NREL_ALL_URL,
-                params={"fuel_type": "ELEC", "state": "PA"},
+                nlr_url,
+                params=nlr_params,
                 headers={"X-Api-Key": api_key},
                 timeout=10,
             )
@@ -448,8 +452,10 @@ def load_data():
                 "row_count": int(len(local_chargers_gdf)),
                 "is_fallback": True,
                 "detail": nrel_failure_reason or "Using bundled offline charger snapshot",
-                "warning": None,
+                "warning": nrel_failure_reason,
             }
+            if nrel_failure_reason and nrel_failure_reason not in dataset_status["warnings"]:
+                dataset_status["warnings"].append(nrel_failure_reason)
         else:
             warn_msg = f"{nrel_failure_reason or 'NREL API unavailable'}; bundled chargers.parquet unavailable."
             dataset_status["chargers"] = {
@@ -656,14 +662,21 @@ def load_data():
         }
         dataset_status["warnings"].append(mud_detail)
 
-    # 4. Spatial Joins (EPSG:2272) & Metrics Calculation
+    # 4. Spatial Joins (EPSG:2272), Verified Census Tracts & Metrics Calculation
+    tracts_gdf, tract_meta, tract_load_warning = load_tract_dataset()
+    tract_warnings = [tract_load_warning] if tract_load_warning else []
     candidate_df, chargers_final_df = compute_site_metrics(
         gas_stations_gdf=gas_stations_gdf,
         local_chargers_gdf=local_chargers_gdf,
         transmission_gdf=transmission_gdf,
         traffic_gdf=traffic_gdf,
         mud_gdf=mud_gdf,
+        tracts_gdf=tracts_gdf,
+        tract_meta=tract_meta,
+        tract_warnings_out=tract_warnings,
     )
+    dataset_status["tract_warnings"] = tract_warnings
+    dataset_status["tract_meta"] = tract_meta
 
     return candidate_df, chargers_final_df, trans_df, dataset_status
 
@@ -686,11 +699,16 @@ def render_app():
     roi_live_region = mount_live_region("ev-roi-status", politeness="polite")
     alert_live_region = mount_live_region("ev-alert-status", politeness="assertive")
 
-    with st.spinner("Loading empirical PennDOT traffic data, HUD MUD records, and grid telemetry..."):
+    with st.spinner(
+        "Loading empirical PennDOT traffic data, HUD MUD records, verified census tracts, and Supabase grid telemetry..."
+    ):
         candidate_df, chargers_df, trans_df, dataset_status = load_data()
 
     if dataset_status.get("error"):
         st.error(dataset_status["error"])
+
+    for warning_msg in dataset_status.get("tract_warnings", []):
+        st.warning(f"⚠️ **Census-Tract Verification Warning:** {warning_msg}")
 
     chargers_status = dataset_status["chargers"]
     hud_status = dataset_status["hud_muds"]
@@ -742,34 +760,37 @@ def render_app():
         render_heading(
             "Map Features: Candidate Gas Stations & Active DCFC Hubs",
             level=3,
+            visual_level="compact",
         )
         render_semantic_list([
             "**Active DC Fast-Charging (DCFC) Hubs:** Existing operational charging anchors with a grid deficit of zero (shown as flat core markers with stroked coverage rings in the map legend).",
             "**Candidate Gas Station Conversion Sites:** Existing fuel stations evaluated for brownfield EV conversion, possessing paved lanes, canopies, and retail amenities (shown as height-scaled columns reflecting distance deficit or transmission stress).",
         ])
 
-        render_heading("Why a 2.0 Mile Threshold?", level=3)
+        render_heading("Why a 2.0 Mile Threshold?", level=3, visual_level="compact")
         render_semantic_list([
             "In urban topologies like Allegheny County, a 2-mile spatial gap is a structural barrier. For the 30%+ of residents in multi-unit dwellings (MUDs) who cannot charge at home, driving over 2 miles is infeasible.",
         ])
 
-        render_heading("Grid Thermal Limits & Make-Ready Upgrades", level=3)
+        render_heading("Grid Thermal Limits & Make-Ready Upgrades", level=3, visual_level="compact")
         render_semantic_list([
             "A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. Sites classified as **Critical Transmission Constraint** require utility Make-Ready upgrades.",
         ])
 
-        render_heading("Justice40 & Equity", level=3)
+        render_heading("Justice40 & IRS Section 30C Tract Verification", level=3, visual_level="compact")
         render_semantic_list([
-            "Prioritizes federal clean energy investments in Disadvantaged Communities (DACs) to ensure equitable grid expansion.",
+            "**Justice40 Disadvantaged Communities (CEJST v1.0, Nov 2022):** Candidate sites are spatially joined via GeoPandas point-in-polygon against official 2020 Census Tracts mapped to CEJST v1.0 designations (`is_j40_dac`).",
+            "**IRS Section 30C Eligible Tracts (IRS Notice 2024-20 / ANL 30C Portal, 2020 Tracts):** Evaluated independently (`is_30c_eligible`) for Low-Income Community (NMTC) or Non-Urban tract criteria.",
+            "**No Synthetic Fallbacks:** If tract boundaries are missing or a site falls outside verified coverage, eligibility is marked *Unverified* and Section 30C credit estimates are forced to `$0`.",
         ])
 
-        render_heading("Data Sources & Fallback Handling", level=3)
+        render_heading("Data Sources & Fallback Handling", level=3, visual_level="compact")
         render_semantic_list([
             "**DCFC Chargers (NREL API / `chargers.parquet`):** Queries live NREL/NLR Alternative Fuel Stations data and automatically falls back to the bundled offline `chargers.parquet` snapshot when the API is unreachable or returns no local stations.",
             "**HUD MUD Density (`dlc_hud_muds.parquet`):** Loads local multi-unit dwelling coordinates (`LAT`/`LON`) and unit counts (`TOTAL_UNIT_COUNT`) for `EPSG:2272` nearest-neighbor joins.",
             "**PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins roadway `CUR_AADT` and `TRK_PCT` when valid roadway geometry is present; otherwise explicitly flagged as fallback.",
             "**Supabase PostGIS Transmission:** Computes distances to high-voltage transmission lines when PostGIS is reachable; otherwise explicitly marked as fallback default.",
-            "**Section 30C Tax Credits:** Applies statutory IRS Alternative Fuel Vehicle Refueling Property Credit rules.",
+            "**Section 30C Planning Estimates:** Credit calculations are planning estimates based on published IRS census-tract guidance (`IRS Notice 2024-20`) and do **not** constitute formal tax or legal advice.",
         ])
 
     st.sidebar.markdown("---")
@@ -881,9 +902,14 @@ def render_app():
     # ---------------------------------------------------------
     # Executive KPI Metrics
     # ---------------------------------------------------------
-    col1, col2, col3, col4 = st.columns(4)
+    col1, col2, col3, col4, col5 = st.columns(5)
     j40_eligible_count = (
         int((candidate_df["is_j40_dac"] == True).sum()) if not candidate_df.empty else 0  # noqa: E712
+    )
+    irs_30c_eligible_count = (
+        int((candidate_df["is_30c_eligible"] == True).sum())  # noqa: E712
+        if not candidate_df.empty and "is_30c_eligible" in candidate_df.columns
+        else 0
     )
     valid_aadt = (
         candidate_df["aadt_index"].dropna()
@@ -894,10 +920,11 @@ def render_app():
 
     col1.metric("Total Candidate Sites", f"{len(candidate_df):,}")
     col2.metric(metric_label, f"{metric_val:,}", delta_color="inverse")
-    col3.metric("Justice40 Eligible Sites", f"{j40_eligible_count:,}")
+    col3.metric("Justice40 DAC Sites (CEJST)", f"{j40_eligible_count:,}")
+    col4.metric("IRS 30C Eligible Sites", f"{irs_30c_eligible_count:,}")
 
     if traffic_status["is_fallback"]:
-        col4.metric(
+        col5.metric(
             "Avg AADT (Fallback Constant)",
             f"{avg_aadt_val:,}" if not valid_aadt.empty else "N/A",
             delta="Traffic geometry unavailable",
@@ -910,7 +937,7 @@ def render_app():
             if traffic_status.get("refreshed_at")
             else traffic_status.get("label", "PennDOT Empirical")
         )
-        col4.metric(
+        col5.metric(
             "Avg PennDOT AADT",
             f"{avg_aadt_val:,}" if not valid_aadt.empty else "N/A",
             delta=aadt_delta,
@@ -933,7 +960,8 @@ def render_app():
         kpi_live_region.announce(
             f"KPI summary updated ({visual_mode}{j40_note}): "
             f"{len(candidate_df):,} candidate sites, {metric_val:,} {metric_label.lower()}, "
-            f"{j40_eligible_count:,} Justice40 eligible, average AADT {avg_aadt_val:,}."
+            f"{j40_eligible_count:,} Justice40 DAC, {irs_30c_eligible_count:,} IRS 30C eligible, "
+            f"average AADT {avg_aadt_val:,}."
         )
 
     # ---------------------------------------------------------
@@ -1044,7 +1072,15 @@ def render_app():
     )
 
     tooltip = {
-        "html": "<b>{site_title}</b><br/><i>Click or use the Site Selector below to load Empirical Site Dossier</i>",
+        "html": (
+            "<b>{site_title}</b><br/>"
+            "Census Tract GEOID: <code>{tract_geoid}</code><br/>"
+            "Justice40 DAC: <b>{j40_status}</b><br/>"
+            "IRS Section 30C: <b>{section_30c_status}</b><br/>"
+            "Basis: {qualification_basis}<br/>"
+            "Vintage: {dataset_vintage}<br/>"
+            "<i>Click or use the Site Selector below to load Empirical Site Dossier</i>"
+        ),
         "style": get_pydeck_tooltip_style(),
     }
 
@@ -1135,7 +1171,8 @@ def render_app():
         f"Mode: {visual_mode}. Justice40 DAC filter: {'Enabled' if j40_filter else 'Disabled'}. "
         f"Kinetic arcs: {'Shown' if show_arcs else 'Hidden'}. "
         f"Displaying {len(candidate_df):,} candidate conversion sites ({metric_label}: {metric_val:,}; "
-        f"Justice40 eligible: {j40_eligible_count:,}; average PennDOT AADT: {avg_aadt_val:,} vehicles/day), "
+        f"Justice40 DAC: {j40_eligible_count:,}; IRS 30C eligible: {irs_30c_eligible_count:,}; "
+        f"average PennDOT AADT: {avg_aadt_val:,} vehicles/day), "
         f"{len(chargers_df):,} active DC fast-charging hubs, and {len(trans_df):,} transmission line segments. "
         f"{top_highlight}"
     )
@@ -1171,7 +1208,9 @@ def render_app():
                 "trk_pct",
                 "nearest_mud_name",
                 "nearest_mud_units",
+                "tract_geoid",
                 "j40_status",
+                "section_30c_status",
             ],
             column_labels={
                 "site_title": "Site Name",
@@ -1184,7 +1223,9 @@ def render_app():
                 "trk_pct": "Truck Mix (%)",
                 "nearest_mud_name": "Nearest HUD MUD",
                 "nearest_mud_units": "MUD Units",
-                "j40_status": "Justice40 / 30C",
+                "tract_geoid": "Census Tract",
+                "j40_status": "Justice40 DAC",
+                "section_30c_status": "IRS Section 30C",
             },
             formatters={
                 "aadt_index": lambda v: f"{int(v):,}" if pd.notna(v) else "N/A",
@@ -1362,7 +1403,14 @@ def render_app():
                     f"(`{selected_site.get('nearest_mud_units', 0):,} units`, "
                     f"~`{selected_site.get('mud_dist_miles', 0.0)}` miles) `[{hud_status.get('label')}]`"
                 )
-                st.markdown(f"**Section 30C Tract Status:** `{selected_site.get('j40_status', 'No')}`")
+                st.markdown(f"**Census Tract GEOID:** `{selected_site.get('tract_geoid', 'Unverified')}`")
+                st.markdown(f"**Justice40 DAC Status:** `{selected_site.get('j40_status', 'Unverified')}`")
+                st.markdown(f"**Justice40 Basis:** `{selected_site.get('j40_basis', 'Unverified')}`")
+                st.markdown(f"**IRS Section 30C Status:** `{selected_site.get('section_30c_status', 'Unverified')}`")
+                st.markdown(f"**Section 30C Basis:** `{selected_site.get('section_30c_basis', 'Unverified')}`")
+                st.markdown(f"**Dataset Vintage:** `{selected_site.get('dataset_vintage', DEFAULT_VINTAGE)}`")
+                if not selected_site.get("tract_verified", False):
+                    st.warning("Tract eligibility is unverified for this site. IRS Section 30C planning credits are disabled ($0).")
 
                 headroom = selected_site.get("feeder_headroom_pct", 50.0)
                 if headroom < 40.0:
@@ -1404,32 +1452,42 @@ def render_app():
 
                 gross_capex = tot_hw + tot_mr + civil_base
 
-                # Section 30C Calculation (Statutory IRS Code)
-                is_eligible_tract = selected_site.get("is_j40_dac", False)
-                if is_eligible_tract:
-                    credit_rate = 0.30 if pwa_met else 0.06
-                    potential_credit = gross_capex * credit_rate
-                    max_allowable_credit = ports * 100000.0
-                    tax_credit = min(potential_credit, max_allowable_credit)
-                else:
-                    tax_credit = 0.0
+                # Section 30C Planning Estimate (strictly gated on verified is_30c_eligible)
+                tract_verified = bool(selected_site.get("tract_verified", False))
+                is_30c_eligible = bool(selected_site.get("is_30c_eligible", False))
+                tax_credit = calculate_section_30c_credit(
+                    gross_capex=gross_capex,
+                    ports=int(ports),
+                    pwa_met=bool(pwa_met),
+                    is_30c_eligible=is_30c_eligible,
+                    tract_verified=tract_verified,
+                )
 
                 net_capex = gross_capex - tax_credit
 
                 st.markdown("---")
                 st.markdown(f"**Gross CAPEX:** `${int(gross_capex):,}`")
                 st.markdown(
-                    f"{decorative_icon('🏛️')} **Section 30C Tax Credit:** `- ${int(tax_credit):,}`",
+                    f"{decorative_icon('🏛️')} **Section 30C Credit (Planning Estimate):** `- ${int(tax_credit):,}`",
                     unsafe_allow_html=True,
                 )
                 st.markdown(
-                    f"{decorative_icon('💰')} **Net Project CAPEX:** **`${int(net_capex):,}`**",
+                    f"{decorative_icon('💰')} **Net Project CAPEX (Est.):** **`${int(net_capex):,}`**",
                     unsafe_allow_html=True,
                 )
+                if not tract_verified:
+                    st.warning("Section 30C credit forced to $0 because census-tract eligibility is unverified.")
+                elif not is_30c_eligible:
+                    st.info("Site tract is not IRS Section 30C eligible (planning credit = $0).")
+                st.caption(
+                    "Planning estimate based on published IRS census-tract guidance "
+                    f"({selected_site.get('dataset_vintage', DEFAULT_VINTAGE)}). "
+                    "Not formal tax or legal advice."
+                )
                 roi_live_region.announce(
-                    f"Section 30C ROI updated for {selected_site.get('site_title', 'Unknown Site')} "
+                    f"Section 30C ROI planning estimate updated for {selected_site.get('site_title', 'Unknown Site')} "
                     f"({ports} ports at {power}): Gross CAPEX ${int(gross_capex):,}, "
-                    f"tax credit ${int(tax_credit):,}, net CAPEX ${int(net_capex):,}."
+                    f"credit planning estimate ${int(tax_credit):,}, net CAPEX ${int(net_capex):,}."
                 )
             else:
                 st.markdown(

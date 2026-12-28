@@ -302,6 +302,12 @@ def _format_provenance_badge(status: dict) -> str:
     return f"🔴 **{label}** (unavailable)"
 
 
+def _load_hud_muds(parquet_path="dlc_hud_muds.parquet"):
+    """Load HUD multi-unit dwellings from Parquet (via LAT/LON)."""
+    mud_gdf, status = load_hud_muds(parquet_path)
+    if not mud_gdf.empty:
+        return mud_gdf, status.get("detail", f"Loaded {len(mud_gdf)} HUD MUD records from {parquet_path}")
+    return gpd.GeoDataFrame(), status.get("detail", "HUD MUD dataset unavailable")
 
 def _default_dataset_status() -> dict:
     return {

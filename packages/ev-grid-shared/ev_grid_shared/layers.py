@@ -120,7 +120,12 @@ def build_pydeck_layers(
         layers.append(build_transmission_layer(trans_df))
 
     if show_arcs and show_candidates and candidates_df is not None and not candidates_df.empty:
-        layers.append(build_kinetic_arcs_layer(candidates_df))
+        if {"target_lon", "target_lat"}.issubset(candidates_df.columns):
+            arc_df = candidates_df.dropna(subset=["target_lon", "target_lat"])
+        else:
+            arc_df = candidates_df
+        if not arc_df.empty:
+            layers.append(build_kinetic_arcs_layer(arc_df))
 
     if show_candidates and candidates_df is not None and not candidates_df.empty:
         layers.append(build_candidate_sites_layer(candidates_df))

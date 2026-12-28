@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Any, Callable, Iterable
 
 import requests
 from shapely.geometry import Point, Polygon
-
-logger = logging.getLogger(__name__)
 
 UNMAPPED_ISO_CODE = "UNMAPPED"
 UNMAPPED_ISO_NAME = "Unmapped Balancing Authority"
@@ -320,14 +317,6 @@ def fetch_eia_region_load(
         if actual_demand is not None and forecast_demand and forecast_demand > 0:
             load_pct = round((actual_demand / forecast_demand) * 100.0, 1)
             return (load_pct, True, f"Live EIA-930 ({respondent})")
-    except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError) as exc:
-        logger.debug("EIA-930 telemetry lookup failed for %s: %s", respondent, exc)
-    except (requests.RequestException, ValueError, TypeError, KeyError):
-        return (
-            BASELINE_REGION_LOAD_PCT,
-            False,
-            f"Baseline Fallback ({respondent}, EIA-930 offline)",
-        )
     except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
         import logging
 

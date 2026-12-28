@@ -37,9 +37,6 @@ jobs:
       - name: Compile application entrypoint
         run: python -m py_compile grid_simulator.py
 
-      - name: Install Ruff
-        run: pip install ruff==0.17.6
-
       - name: Lint and format check with Ruff
         run: |
           ruff check .

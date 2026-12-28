@@ -7,3 +7,4 @@ psycopg2-binary==2.9.13
 pydeck==0.9.4
 shapely==2.2.0
 pyarrow==26.0.1
+./packages/ev-grid-shared  # ev-grid-shared==0.1.0

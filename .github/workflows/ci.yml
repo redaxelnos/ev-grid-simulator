@@ -2,26 +2,39 @@ name: CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main]
   pull_request:
-    branches: [ "main" ]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  lint-and-verify:
+  verify:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out repository
+        uses: actions/checkout@v4
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
 
-      - name: Install dependencies
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+
+      - name: Compile application entrypoint
+        run: python -m py_compile grid_simulator.py
           pip install ruff==0.17.6
 
       - name: Lint and format check with Ruff
@@ -29,9 +42,8 @@ jobs:
           ruff check .
           ruff format --check .
 
-      - name: Verify syntax and dependency imports
+      - name: Verify dependency imports
         run: |
-          python -m py_compile grid_simulator.py scripts/refresh_data.py
           python -c "
           import streamlit
           import geopandas

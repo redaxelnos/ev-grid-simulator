@@ -78,7 +78,7 @@ def test_missing_all_optional_sources_renders_unavailable_in_kpis_and_dossier(
         assert "PennDOT Traffic" in warning_text
         assert "HUD MUDs" in warning_text
         assert "NREL/DCFC Chargers" in warning_text
-        assert "Transmission Lines" in warning_text
+        assert "PostGIS Transmission Lines" in warning_text
 
         # Select first candidate site via Site Selector and verify dossier + CAPEX
         selector = next(sb for sb in at.selectbox if sb.key == "ev_site_selector")

@@ -24,6 +24,7 @@ from grid_domain import (
 logger = logging.getLogger(__name__)
 
 NLR_STATIONS_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
+TRANSMISSION_SOURCE_NAME = "PostGIS Transmission Lines"
 
 
 class DataStatus(str, Enum):
@@ -200,11 +201,15 @@ def load_hud_muds(
     )
 
     return mud_gdf, {
+        "status": DataStatus.LIVE.value,
+        "source": "bundled",
         "mode": "empirical",
         "label": "HUD Empirical",
         "source_name": source_name,
         "refreshed_at": refreshed_at,
         "row_count": len(mud_gdf),
+        "count": len(mud_gdf),
+        "is_fallback": False,
         "warning": None,
     }
     return mud_gdf, DataEnvelope(
@@ -334,11 +339,15 @@ def load_traffic(
         traffic_gdf = traffic_gdf.set_crs("EPSG:4326")
 
     return traffic_gdf, {
+        "status": DataStatus.LIVE.value,
+        "source": "bundled",
         "mode": "empirical",
         "label": "PennDOT Empirical",
         "source_name": source_name,
         "refreshed_at": refreshed_at,
         "row_count": len(traffic_gdf),
+        "count": len(traffic_gdf),
+        "is_fallback": False,
         "warning": None,
     }
     return traffic_gdf, DataEnvelope(
@@ -420,10 +429,7 @@ def _load_offline_chargers(
         if offline_gdf.empty:
             raise ValueError(f"{file_path.name} contains zero valid charger points.")
         offline_gdf = _normalize_chargers_gdf(offline_gdf)
-        msg = (
-            f"{reason} Loaded {len(offline_gdf)} bundled fast-charging stations "
-            f"from offline snapshot ({snapshot_date})."
-        )
+        msg = f"{reason} Loaded {len(offline_gdf)} bundled DCFC stations from {file_path.name} (snapshot {snapshot_date})."
         return offline_gdf, DataEnvelope(
             status=DataStatus.DEGRADED,
             data=None,
@@ -539,11 +545,15 @@ def load_chargers(
                         else:
                             local_chargers_gdf = _normalize_chargers_gdf(local_chargers_gdf)
                             return local_chargers_gdf, {
+                                "status": DataStatus.LIVE.value,
+                                "source": "live",
                                 "mode": "live",
                                 "label": "Live NREL API",
                                 "source_name": "NREL/NLR Alternative Fuel Stations API (Live)",
                                 "refreshed_at": None,
                                 "row_count": len(local_chargers_gdf),
+                                "count": len(local_chargers_gdf),
+                                "is_fallback": False,
                                 "warning": None,
                             }
                             return local_chargers_gdf, DataEnvelope(
@@ -754,7 +764,7 @@ def compute_site_metrics(
         columns=("dist_miles", "trans_dist_miles", "mud_dist_miles"),
     )
     gas_final["real_grid_stress"] = gas_final["trans_dist_miles"].apply(
-        lambda d: np.nan if pd.isna(d) else compute_grid_stress(d)
+        lambda d: compute_grid_stress(d) if pd.notna(d) else np.nan
     )
     gas_final["stress_display"] = gas_final["real_grid_stress"].apply(format_stress_index)
 

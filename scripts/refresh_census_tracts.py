@@ -131,7 +131,9 @@ def fetch_census_tracts_pa(counties: tuple[str, ...] = TARGET_COUNTIES) -> gpd.G
     gdf["county_fips"] = gdf["tract_geoid"].str.slice(0, 5)
     gdf["tract_name"] = gdf["NAMELSAD"].astype(str)
     gdf = gdf[gdf["county_fips"].isin(counties)].copy()
-    return gdf[["tract_geoid", "state_fips", "county_fips", "tract_name", "geometry"]].reset_index(drop=True)
+    return gdf[["tract_geoid", "state_fips", "county_fips", "tract_name", "geometry"]].reset_index(
+        drop=True
+    )
 
 
 def fetch_2020_to_2010_crosswalk(counties: tuple[str, ...] = TARGET_COUNTIES) -> pd.DataFrame:
@@ -260,7 +262,7 @@ def validate_tract_gdf(gdf: gpd.GeoDataFrame, min_rows: int = 400) -> dict:
         raise ValueError("Validation failed: zero IRS Section 30C eligible tracts found")
 
     return {
-        "total_tracts": int(len(gdf)),
+        "total_tracts": len(gdf),
         "j40_dac_tracts": j40_count,
         "section_30c_eligible_tracts": c30_count,
         "both_j40_and_30c_tracts": int((gdf["is_j40_dac"] & gdf["is_30c_eligible"]).sum()),

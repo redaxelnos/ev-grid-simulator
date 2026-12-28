@@ -1,16 +1,15 @@
 """Validate and optionally refresh static Parquet datasets for ev-grid-simulator."""
 
-from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import sys
+from datetime import datetime, timezone
+from pathlib import Path
 
 import geopandas as gpd
 import pandas as pd
 import pyarrow.parquet as pq
 import requests
-
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -86,9 +85,9 @@ def refresh_chargers_from_nrel(api_key: str) -> bool:
     out = gpd.GeoDataFrame(
         {
             "station_name": local["station_name"].fillna("DC Fast Charger"),
-            "ev_network": local.get("ev_network", pd.Series(["Unknown Network"] * len(local))).fillna(
-                "Unknown Network"
-            ),
+            "ev_network": local.get(
+                "ev_network", pd.Series(["Unknown Network"] * len(local))
+            ).fillna("Unknown Network"),
             "ev_dc_fast_num": local["ev_dc_fast_num"].astype(int),
         },
         geometry=local.geometry.values,
@@ -136,7 +135,14 @@ def main() -> int:
     if nrel_key and nrel_key != "YOUR_NREL_API_KEY_HERE":
         try:
             refreshed_nrel = refresh_chargers_from_nrel(nrel_key)
-        except Exception as exc:
+        except (
+            KeyError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+            requests.RequestException,
+        ) as exc:
             print(f"Warning: NREL refresh skipped due to error: {exc}", file=sys.stderr)
 
     entries = []

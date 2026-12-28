@@ -36,16 +36,14 @@ def test_sidebar_warning_redacts_database_connection_error(caplog):
     caplog.set_level(logging.WARNING)
 
     at = AppTest.from_file(SCRIPT_PATH, default_timeout=30)
-    at.secrets["DATABASE_URL"] = (
-        f"postgresql://testuser:secretpass@127.0.0.1:{closed_port}/testdb"
-    )
+    at.secrets["DATABASE_URL"] = f"postgresql://testuser:secretpass@127.0.0.1:{closed_port}/testdb"
     at.run()
 
     assert not at.exception
     warnings = [w.value for w in at.sidebar.warning]
     assert any(
-        "Transmission line data is temporarily unavailable. "
-        "Using default transmission distance estimates." in w
+        "Transmission line data is temporarily unavailable." in w
+        and "Unavailable" in w
         for w in warnings
     )
     assert not any(
@@ -75,14 +73,11 @@ def test_sidebar_warning_redacts_missing_database_url_secret(caplog):
     assert not at.exception
     warnings = [w.value for w in at.sidebar.warning]
     assert any(
-        "Transmission line data is temporarily unavailable. "
-        "Using default transmission distance estimates." in w
+        "Transmission line data is temporarily unavailable." in w
+        and "Unavailable" in w
         for w in warnings
     )
-    assert not any(
-        "DATABASE_URL" in w or "KeyError" in w or "secrets.toml" in w
-        for w in warnings
-    )
+    assert not any("DATABASE_URL" in w or "KeyError" in w or "secrets.toml" in w for w in warnings)
     assert any(
         record.levelno == logging.WARNING
         and "Supabase transmission query failed" in record.getMessage()
@@ -106,9 +101,7 @@ def test_error_redacts_county_boundaries_parquet_failure(monkeypatch, caplog):
     errors = [e.value for e in at.error]
     assert any("Unable to load county boundary data." in e for e in errors)
     assert not any(
-        "/srv/internal/data" in e
-        or "county_boundaries.parquet" in e
-        or "FileNotFoundError" in e
+        "/srv/internal/data" in e or "county_boundaries.parquet" in e or "FileNotFoundError" in e
         for e in errors
     )
     assert any(
@@ -137,9 +130,7 @@ def test_error_redacts_gas_stations_parquet_failure(monkeypatch, caplog):
     errors = [e.value for e in at.error]
     assert any("Unable to load candidate site data." in e for e in errors)
     assert not any(
-        "/srv/internal/data" in e
-        or "gas_stations.parquet" in e
-        or "permission denied" in e
+        "/srv/internal/data" in e or "gas_stations.parquet" in e or "permission denied" in e
         for e in errors
     )
     assert any(

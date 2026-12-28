@@ -277,8 +277,8 @@ def test_streamlit_ui_provenance_and_fallback_labels():
 
     assert not at.exception, f"App raised unexpected exception: {at.exception}"
 
-    # Verify KPI bar displays empirical Avg PennDOT AADT instead of fallback constant 5,500
-    aadt_metric = next(m for m in at.metric if m.label == "Avg PennDOT AADT")
+    # Verify KPI bar displays empirical Average Annual Daily Traffic instead of fallback constant 5,500
+    aadt_metric = next(m for m in at.metric if "Average Annual Daily Traffic" in m.label)
     assert aadt_metric.value != "5,500"
     assert "PennDOT Empirical" in (aadt_metric.delta or "")
 
@@ -286,5 +286,5 @@ def test_streamlit_ui_provenance_and_fallback_labels():
     sidebar_infos = " ".join(i.value for i in at.sidebar.info)
     sidebar_markdowns = " ".join(m.value for m in at.sidebar.markdown)
 
-    assert "chargers.parquet" in sidebar_infos or "Offline Snapshot" in sidebar_markdowns
+    assert "offline snapshot" in sidebar_infos.lower() or "Offline Snapshot" in sidebar_markdowns
     assert "Zero Proxy" not in sidebar_markdowns

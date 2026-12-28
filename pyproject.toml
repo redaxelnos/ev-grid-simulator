@@ -22,3 +22,19 @@ select = [
 quote-style = "double"
 indent-style = "space"
 line-ending = "auto"
+[project]
+name = "ev-grid-simulator"
+version = "0.1.0"
+description = "EV grid simulator Streamlit application"
+requires-python = ">=3.11"
+dependencies = [
+    "geopandas",
+    "numpy",
+    "pandas",
+    "psycopg2-binary",
+    "pyarrow",
+    "pydeck",
+    "requests",
+    "shapely",
+    "streamlit",
+]

@@ -93,10 +93,10 @@ j40_filter = st.sidebar.checkbox(
 )
 
 with st.sidebar.expander("Methodology & Critical Context", expanded=True):
-    render_heading("The Visual Metaphor: Pillars vs. Glowing Pads", level=3, visual_level="compact")
+    render_heading("Map Features: Candidate Gas Stations & Active DCFC Hubs", level=3, visual_level="compact")
     render_semantic_list([
-        "**Neon Green Glowing Pads:** These represent active DC Fast-Charging hubs (grid deficit = 0; network anchors).",
-        "**Extruded 3D Pillars:** Candidate gas station brownfield conversions possessing paved lanes, high canopies, and retail amenities.",
+        "**Active DC Fast-Charging (DCFC) Hubs:** Existing operational charging anchors with a grid deficit of zero (shown as flat core markers with stroked coverage rings in the map legend).",
+        "**Candidate Gas Station Conversion Sites:** Existing fuel stations evaluated for brownfield EV conversion, possessing paved lanes, canopies, and retail amenities (shown as height-scaled columns reflecting distance deficit or transmission stress).",
     ])
 
     render_heading("Why a 2.0 Mile Threshold?", level=3, visual_level="compact")
@@ -106,7 +106,7 @@ with st.sidebar.expander("Methodology & Critical Context", expanded=True):
 
     render_heading("Grid Thermal Limits & Make-Ready Upgrades", level=3, visual_level="compact")
     render_semantic_list([
-        "A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. **Magenta** sites require utility Make-Ready upgrades.",
+        "A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. Sites classified as **Critical Transmission Constraint** require utility Make-Ready upgrades.",
     ])
 
     render_heading("Justice40 & Equity", level=3, visual_level="compact")
@@ -351,10 +351,17 @@ def load_data():
         trans_df = pd.DataFrame(paths)
         if not trans_df.empty:
             def get_voltage_color(val):
-                if val >= 500: return [255, 0, 128, 200]
-                elif val >= 230: return [255, 140, 0, 200]
-                else: return [0, 229, 255, 160]
+                if val >= 500: return [255, 107, 158, 240]
+                elif val >= 230: return [245, 166, 35, 235]
+                else: return [86, 180, 233, 230]
+
+            def get_voltage_width(val):
+                if val >= 500: return 7.0
+                elif val >= 230: return 4.5
+                else: return 2.5
+
             trans_df["color"] = trans_df["voltage"].apply(get_voltage_color)
+            trans_df["width"] = trans_df["voltage"].apply(get_voltage_width)
             
         if trans_geoms:
             transmission_gdf = gpd.GeoDataFrame({'voltage': voltages}, geometry=trans_geoms, crs="EPSG:4326")
@@ -519,34 +526,33 @@ if is_composite_mode:
             score = row["real_grid_stress"]
             trans = row["trans_dist_miles"]
             if score >= 80.0 or trans > 2.0: 
-                return pd.Series(["Critical Transmission Constraint", [255, 0, 128, 255]])
+                return pd.Series(["Critical Transmission Constraint", [255, 107, 158, 255], [255, 107, 158, 210]])
             elif score >= 65.0: 
-                return pd.Series(["Moderate Upgrade Needed", [255, 140, 0, 240]])
+                return pd.Series(["Moderate Upgrade Needed", [245, 166, 35, 245], [245, 166, 35, 205]])
             else: 
-                return pd.Series(["Prime Interconnection", [0, 229, 255, 180]])
-        candidate_df[["status", "pillar_color"]] = candidate_df.apply(evaluate_composite, axis=1)
+                return pd.Series(["Prime Interconnection", [86, 180, 233, 235], [86, 180, 233, 200]])
+        candidate_df[["status", "pillar_color", "arc_color"]] = candidate_df.apply(evaluate_composite, axis=1)
     metric_label = "Critical Transmission Nodes (Stress > 80)"
     metric_val = len(candidate_df[candidate_df["real_grid_stress"] >= 80.0]) if not candidate_df.empty else 0
 else:
-    st.markdown("Extruding candidate brownfield sites into **3D topographic deficit pillars** based on radial distance to nearest active DCFC node.")
+    st.markdown("Extruding candidate brownfield sites into **height-scaled deficit columns** based on radial distance to nearest active DCFC hub.")
     if not candidate_df.empty:
         candidate_df["elevation"] = (candidate_df["dist_miles"] * 80).clip(40, 400)
         def evaluate_distance(row):
             dist = row["dist_miles"]
-            if dist >= 2.0: return pd.Series(["EV Desert (>2.0 mi)", [255, 45, 85, 230]])
-            elif dist >= 1.0: return pd.Series(["Moderate Gap (1.0-2.0 mi)", [255, 179, 0, 200]])
-            else: return pd.Series(["Well-Served (<1.0 mi)", [0, 229, 255, 160]])
-        candidate_df[["status", "pillar_color"]] = candidate_df.apply(evaluate_distance, axis=1)
+            if dist >= 2.0: return pd.Series(["EV Desert (>2.0 mi)", [255, 107, 158, 255], [255, 107, 158, 210]])
+            elif dist >= 1.0: return pd.Series(["Moderate Gap (1.0-2.0 mi)", [245, 166, 35, 245], [245, 166, 35, 205]])
+            else: return pd.Series(["Well-Served (<1.0 mi)", [86, 180, 233, 235], [86, 180, 233, 200]])
+        candidate_df[["status", "pillar_color", "arc_color"]] = candidate_df.apply(evaluate_distance, axis=1)
     metric_label = "Critical EV Deserts (>2.0 mi)"
     metric_val = len(candidate_df[candidate_df["dist_miles"] >= 2.0]) if not candidate_df.empty else 0
 
 if not candidate_df.empty:
-    candidate_df["arc_color"] = candidate_df["pillar_color"]
-    candidate_df["arc_target_color"] = [[0, 255, 136, 250]] * len(candidate_df) 
+    candidate_df["arc_target_color"] = [[86, 227, 159, 210]] * len(candidate_df) 
 
 if not chargers_df.empty:
-    chargers_df["color_core"] = chargers_df.apply(lambda x: [0, 255, 136, 255], axis=1) 
-    chargers_df["color_halo"] = chargers_df.apply(lambda x: [0, 255, 136, 60], axis=1)  
+    chargers_df["color_core"] = chargers_df.apply(lambda x: [86, 227, 159, 255], axis=1) 
+    chargers_df["color_halo"] = chargers_df.apply(lambda x: [86, 227, 159, 200], axis=1)  
 
 # ---------------------------------------------------------
 # Executive KPI Metrics
@@ -609,9 +615,10 @@ if not trans_df.empty:
         data=trans_df,
         get_path="path",
         get_color="color",
-        width_scale=2,
-        width_min_pixels=1.5,
-        get_width=3,
+        width_units="pixels",
+        width_scale=1,
+        width_min_pixels=2,
+        get_width="width",
         pickable=False,
     ))
 
@@ -651,7 +658,11 @@ if not chargers_df.empty:
             id="charger_halo",
             data=chargers_df,
             get_position=["lon", "lat"],
-            get_fill_color="color_halo",
+            filled=False,
+            stroked=True,
+            get_line_color="color_halo",
+            get_line_width=60,
+            line_width_min_pixels=2.5,
             get_radius=700,
             pickable=False,
         ),
@@ -699,10 +710,56 @@ tooltip = {
 }
 
 r = pdk.Deck(
+    map_style="dark",
     layers=layers,
     initial_view_state=view_state,
     tooltip=tooltip
 )
+
+# Explicit On-Screen Map Legend (Color + Width / Height / Marker Type)
+if is_composite_mode:
+    site_legend_items = [
+        ("#FF6B9E", "Critical Transmission Constraint (Tall column; Make-Ready required)"),
+        ("#F5A623", "Moderate Upgrade Needed (Medium column)"),
+        ("#56B4E9", "Prime Interconnection (Short column)"),
+    ]
+else:
+    site_legend_items = [
+        ("#FF6B9E", "EV Desert (>= 2.0 mi — Tall column)"),
+        ("#F5A623", "Moderate Gap (1.0–2.0 mi — Medium column)"),
+        ("#56B4E9", "Well-Served (< 1.0 mi — Short column)"),
+    ]
+
+site_legend_html = "".join(
+    f"<div style='display:flex;align-items:center;gap:8px;margin:4px 0;'>"
+    f"<span style='display:inline-block;width:14px;height:14px;background:{hex_c};border:1px solid #f0f6fc;border-radius:2px;flex-shrink:0;'></span>"
+    f"<span>{label}</span></div>"
+    for hex_c, label in site_legend_items
+)
+
+st.markdown(f"""
+<div role="region" aria-label="Map Legend" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px 16px;margin-bottom:10px;color:#f0f6fc;font-size:0.8125rem;">
+  <div style="font-weight:700;margin-bottom:8px;letter-spacing:0.4px;">Map Legend — Encodings by Color, Line Width &amp; Marker Type</div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;">
+    <div>
+      <div style="font-weight:600;color:#c9d1d9;margin-bottom:4px;">Transmission Voltage Tiers (Line Width)</div>
+      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:30px;height:7px;background:#FF6B9E;border-radius:2px;flex-shrink:0;"></span><span>&gt;= 500 kV (7 px thick line)</span></div>
+      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:30px;height:4.5px;background:#F5A623;border-radius:2px;flex-shrink:0;"></span><span>230–499 kV (4.5 px medium line)</span></div>
+      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:30px;height:2.5px;background:#56B4E9;border-radius:2px;flex-shrink:0;"></span><span>&lt; 230 kV (2.5 px thin line)</span></div>
+    </div>
+    <div>
+      <div style="font-weight:600;color:#c9d1d9;margin-bottom:4px;">Candidate Gas Station Sites (Column Height)</div>
+      {site_legend_html}
+    </div>
+    <div>
+      <div style="font-weight:600;color:#c9d1d9;margin-bottom:4px;">Active DCFC Hubs &amp; Kinetic Arcs</div>
+      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:16px;height:16px;border:2.5px solid #56E39F;border-radius:50%;position:relative;flex-shrink:0;box-sizing:border-box;"><span style="display:block;width:6px;height:6px;background:#56E39F;border-radius:50%;margin:2.5px auto;"></span></span><span>Active DCFC Anchor Hub (flat core + stroked coverage ring)</span></div>
+      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:30px;height:3px;background:linear-gradient(90deg,#FF6B9E,#56E39F);border-radius:2px;flex-shrink:0;"></span><span>Kinetic Deficit Arc (candidate site to nearest active DCFC hub)</span></div>
+    </div>
+  </div>
+</div>
+""", unsafe_allow_html=True)
+
 map_selection = st.pydeck_chart(r, width="stretch", height=600, on_select="rerun", selection_mode="single-object", key="ev_grid_map")
 
 # ---------------------------------------------------------
@@ -895,7 +952,7 @@ chosen_site_id = render_synced_selectbox(
     state_prefix="ev_site",
     selector_key="ev_site_selector",
     placeholder="Type to search or select any candidate site or active charger hub...",
-    help_text="Keyboard-accessible alternative to clicking 3D pillars or green pads on the map. Selecting a site updates the dossier and centers the map.",
+    help_text="Keyboard-accessible alternative to selecting candidate gas station sites or active DCFC hubs on the map. Selecting a site updates the dossier and centers the map.",
     center_lookup=site_coords,
     map_key_prefix="ev_grid_map_view",
     focus_min_zoom=12.5,
@@ -1005,4 +1062,4 @@ if selected_site:
 
 else:
     roi_live_region.clear()
-    st.info("Click any 3D pillar (candidate gas station) or green pad (active EV charger) on the map, or choose a site using the keyboard-accessible **Site Selector** above, to load its empirical due diligence dossier here.")
+    st.info("Select any candidate gas station site or active DCFC hub on the map above, or choose a site using the keyboard-accessible **Site Selector**, to load its empirical due diligence dossier here.")

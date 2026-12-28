@@ -15,6 +15,10 @@ from shapely.geometry import LineString, Point
 from streamlit.testing.v1 import AppTest
 
 from data_loader import (
+    NREL_ALL_URL,
+    NREL_NEAREST_URL,
+    build_nrel_request,
+    compute_footprint_search_circle,
     compute_site_metrics,
     join_nearest_miles,
     load_chargers,
@@ -22,6 +26,7 @@ from data_loader import (
     load_manifest,
     load_traffic,
 )
+from scripts import refresh_data
 from scripts.refresh_datasets import (
     build_manifest,
     fetch_penndot_traffic,
@@ -434,3 +439,249 @@ def test_streamlit_app_shows_explicit_fallback_label_when_traffic_missing(
     sidebar_warnings = " ".join(w.value for w in at.sidebar.warning)
     assert "PennDOT roadway traffic" in sidebar_warnings
     assert "dlc_traffic.parquet" not in sidebar_warnings
+
+
+def test_load_chargers_default_uses_filtered_nrel_request_and_api_key_header():
+    county_boundaries = gpd.read_parquet(REPO_ROOT / "county_boundaries.parquet")
+    expected_lat, expected_lon, expected_radius = compute_footprint_search_circle(county_boundaries)
+    sample_stations = [
+        {
+            "station_name": "Downtown Pittsburgh DCFC",
+            "ev_network": "Electrify America",
+            "ev_dc_fast_num": 6,
+            "latitude": 40.4406,
+            "longitude": -79.9959,
+        },
+        {
+            "station_name": "Pittsburgh Level 2 Only",
+            "ev_network": "ChargePoint",
+            "ev_dc_fast_num": 0,
+            "latitude": 40.4450,
+            "longitude": -79.9900,
+        },
+        {
+            "station_name": "Washington County Outside Footprint DCFC",
+            "ev_network": "EVgo",
+            "ev_dc_fast_num": 4,
+            "latitude": 40.1740,
+            "longitude": -80.2462,
+        },
+    ]
+
+    mock_session = MagicMock()
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = {"fuel_stations": sample_stations}
+    mock_session.get.return_value = resp
+
+    chargers_gdf, status = load_chargers(
+        county_boundaries=county_boundaries,
+        api_key="  TEST_SECRET_KEY  ",
+        fallback_path=REPO_ROOT / "chargers.parquet",
+        session=mock_session,
+    )
+
+    mock_session.get.assert_called_once()
+    called_url = mock_session.get.call_args.args[0]
+    called_kwargs = mock_session.get.call_args.kwargs
+    assert called_url == NREL_NEAREST_URL
+    assert "TEST_SECRET_KEY" not in called_url
+    assert called_kwargs["headers"] == {"X-Api-Key": "TEST_SECRET_KEY"}
+    params = called_kwargs["params"]
+    assert "api_key" not in params
+    assert params["fuel_type"] == "ELEC"
+    assert params["ev_charging_level"] == "dc_fast"
+    assert params["status"] == "E"
+    assert params["limit"] == "all"
+    assert params["latitude"] == expected_lat
+    assert params["longitude"] == expected_lon
+    assert params["radius"] == expected_radius
+    assert "state" not in params
+
+    assert status["mode"] == "live"
+    assert list(chargers_gdf["station_name"]) == ["Downtown Pittsburgh DCFC"]
+
+
+def test_load_chargers_default_falls_back_to_statewide_filtered_v1_on_empty_boundaries():
+    empty_boundaries = gpd.GeoDataFrame(columns=["geometry"], geometry="geometry", crs="EPSG:4326")
+    mock_session = MagicMock()
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = {"fuel_stations": []}
+    mock_session.get.return_value = resp
+
+    _, status = load_chargers(
+        county_boundaries=empty_boundaries,
+        api_key="TEST_KEY",
+        fallback_path=REPO_ROOT / "chargers.parquet",
+        session=mock_session,
+    )
+
+    mock_session.get.assert_called_once()
+    called_url = mock_session.get.call_args.args[0]
+    called_kwargs = mock_session.get.call_args.kwargs
+    assert called_url == NREL_ALL_URL
+    assert called_kwargs["headers"] == {"X-Api-Key": "TEST_KEY"}
+    assert called_kwargs["params"] == {
+        "fuel_type": "ELEC",
+        "state": "PA",
+        "ev_charging_level": "dc_fast",
+        "status": "E",
+    }
+    assert status["mode"] == "offline_fallback"
+
+
+def test_load_chargers_honors_explicit_nlr_url_without_default_params():
+    county_boundaries = gpd.read_parquet(REPO_ROOT / "county_boundaries.parquet")
+    mock_session = MagicMock()
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = {"fuel_stations": []}
+    mock_session.get.return_value = resp
+
+    custom_url = "https://example.test/alt-fuel-stations/custom.json"
+    load_chargers(
+        county_boundaries=county_boundaries,
+        api_key="TEST_KEY",
+        fallback_path=REPO_ROOT / "chargers.parquet",
+        session=mock_session,
+        nlr_url=custom_url,
+    )
+
+    mock_session.get.assert_called_once()
+    called_url = mock_session.get.call_args.args[0]
+    called_kwargs = mock_session.get.call_args.kwargs
+    assert called_url == custom_url
+    assert "params" not in called_kwargs
+    assert called_kwargs["headers"] == {"X-Api-Key": "TEST_KEY"}
+
+
+def test_refresh_chargers_from_nrel_uses_filtered_request_and_preserves_schema(
+    monkeypatch, tmp_path: Path
+):
+    boundaries_src = REPO_ROOT / "county_boundaries.parquet"
+    (tmp_path / "county_boundaries.parquet").write_bytes(boundaries_src.read_bytes())
+    county_boundaries = gpd.read_parquet(tmp_path / "county_boundaries.parquet")
+    expected_url, expected_params = build_nrel_request("REFRESH_TEST_KEY", county_boundaries)
+    expected_params.pop("api_key", None)
+
+    sample_stations = [
+        {
+            "station_name": "Downtown Pittsburgh DCFC",
+            "ev_network": "Electrify America",
+            "ev_dc_fast_num": 6,
+            "latitude": 40.4406,
+            "longitude": -79.9959,
+        },
+        {
+            "station_name": "Pittsburgh Level 2 Only",
+            "ev_network": "ChargePoint",
+            "ev_dc_fast_num": 0,
+            "latitude": 40.4450,
+            "longitude": -79.9900,
+        },
+        {
+            "station_name": "Outside Footprint DCFC",
+            "ev_network": "EVgo",
+            "ev_dc_fast_num": 4,
+            "latitude": 40.1740,
+            "longitude": -80.2462,
+        },
+    ]
+
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status.return_value = None
+    mock_resp.json.return_value = {"fuel_stations": sample_stations}
+
+    monkeypatch.setattr(refresh_data, "REPO_ROOT", tmp_path)
+    with patch.object(refresh_data.requests, "get", return_value=mock_resp) as mock_get:
+        refreshed = refresh_data.refresh_chargers_from_nrel("REFRESH_TEST_KEY")
+
+    assert refreshed is True
+    mock_get.assert_called_once()
+    called_url = mock_get.call_args.args[0]
+    called_kwargs = mock_get.call_args.kwargs
+    assert called_url == expected_url == NREL_NEAREST_URL
+    assert "REFRESH_TEST_KEY" not in called_url
+    assert called_kwargs["params"] == expected_params
+    assert "api_key" not in called_kwargs["params"]
+    assert called_kwargs["params"]["ev_charging_level"] == "dc_fast"
+    assert called_kwargs["params"]["status"] == "E"
+    assert called_kwargs["headers"] == {"X-Api-Key": "REFRESH_TEST_KEY"}
+    assert called_kwargs["timeout"] == 20
+
+    written = gpd.read_parquet(tmp_path / "chargers.parquet")
+    assert list(written.columns) == ["station_name", "ev_network", "ev_dc_fast_num", "geometry"]
+    assert written.crs is not None and written.crs.to_epsg() == 4326
+    assert len(written) == 1
+    assert written.iloc[0]["station_name"] == "Downtown Pittsburgh DCFC"
+    assert written.iloc[0]["ev_network"] == "Electrify America"
+    assert int(written.iloc[0]["ev_dc_fast_num"]) == 6
+
+
+def test_filtered_nrel_request_reduces_payload_with_identical_output_rows(
+    monkeypatch, tmp_path: Path
+):
+    county_boundaries = gpd.read_parquet(REPO_ROOT / "county_boundaries.parquet")
+    bundled_chargers = gpd.read_parquet(REPO_ROOT / "chargers.parquet")
+
+    local_dcfc_stations = [
+        {
+            "station_name": row["station_name"],
+            "ev_network": row["ev_network"],
+            "ev_dc_fast_num": int(row["ev_dc_fast_num"]),
+            "latitude": float(row.geometry.y),
+            "longitude": float(row.geometry.x),
+        }
+        for _, row in bundled_chargers.iterrows()
+    ]
+    nearby_outside_dcfc = [
+        {
+            "station_name": f"Nearby Outside DCFC {i}",
+            "ev_network": "EVgo",
+            "ev_dc_fast_num": 4,
+            "latitude": 40.1740 + (i * 0.01),
+            "longitude": -80.2462,
+        }
+        for i in range(2)
+    ]
+    statewide_non_matching = [
+        {
+            "station_name": f"Statewide PA Level 2 Station {i}",
+            "ev_network": "ChargePoint",
+            "ev_dc_fast_num": 0,
+            "latitude": 40.0 + (i % 20) * 0.05,
+            "longitude": -75.2 - (i % 10) * 0.05,
+        }
+        for i in range(115)
+    ]
+
+    unfiltered_payload = {
+        "fuel_stations": local_dcfc_stations + nearby_outside_dcfc + statewide_non_matching
+    }
+    filtered_payload = {"fuel_stations": local_dcfc_stations + nearby_outside_dcfc}
+
+    unfiltered_bytes = len(json.dumps(unfiltered_payload).encode("utf-8"))
+    filtered_bytes = len(json.dumps(filtered_payload).encode("utf-8"))
+    assert len(filtered_payload["fuel_stations"]) < len(unfiltered_payload["fuel_stations"]) * 0.1
+    assert filtered_bytes < unfiltered_bytes * 0.1
+
+    def _run_load(payload: dict) -> gpd.GeoDataFrame:
+        mock_session = MagicMock()
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = payload
+        mock_session.get.return_value = resp
+        gdf, status = load_chargers(
+            county_boundaries=county_boundaries,
+            api_key="TEST_KEY",
+            fallback_path=REPO_ROOT / "chargers.parquet",
+            session=mock_session,
+        )
+        assert status["mode"] == "live"
+        return gdf[["station_name", "ev_network", "ev_dc_fast_num"]].reset_index(drop=True)
+
+    unfiltered_rows = _run_load(unfiltered_payload)
+    filtered_rows = _run_load(filtered_payload)
+    pd.testing.assert_frame_equal(filtered_rows, unfiltered_rows)
+    assert len(filtered_rows) == len(bundled_chargers)

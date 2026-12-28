@@ -14,10 +14,6 @@ from tract_eligibility import (
     assign_tract_eligibility,
     calculate_section_30c_credit,
     load_tract_dataset,
-from a11y_controls import (
-    render_map_navigation_controls,
-    render_synced_selectbox,
-    sync_selection_from_map,
 )
 from a11y_helpers import (
     decorative_icon,
@@ -86,28 +82,19 @@ with st.sidebar.expander("Methodology & Critical Context", expanded=True):
         "A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. **Magenta** sites require utility Make-Ready upgrades.",
     ])
 
-    **Justice40 & IRS Section 30C Tract Verification**
-    *   **Justice40 Disadvantaged Communities (CEJST v1.0, Nov 2022):** Candidate sites are spatially joined via GeoPandas point-in-polygon against official 2020 Census Tracts mapped to CEJST v1.0 designations (`is_j40_dac`).
-    *   **IRS Section 30C Eligible Tracts (IRS Notice 2024-20 / ANL 30C Portal, 2020 Tracts):** Evaluated independently (`is_30c_eligible`) for Low-Income Community (NMTC) or Non-Urban tract criteria.
-    *   **No Synthetic Fallbacks:** If tract boundaries are missing or a site falls outside verified coverage, eligibility is marked *Unverified* and Section 30C credit estimates are forced to `$0`.
-
-    **Empirical Data Integration & Disclaimers**
-    *   **PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties.
-    *   **HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand.
-    *   **Supabase PostGIS Transmission:** Calculates physical distances to high-voltage transmission lines.
-    *   **Section 30C Planning Estimates:** Credit calculations are planning estimates based on published IRS census-tract guidance (`IRS Notice 2024-20`) and do **not** constitute formal tax or legal advice.
-    """)
-    render_heading("Justice40 & Equity", level=3, visual_level="compact")
+    render_heading("Justice40 & IRS Section 30C Tract Verification", level=3, visual_level="compact")
     render_semantic_list([
-        "Prioritizes federal clean energy investments in Disadvantaged Communities (DACs) to ensure equitable grid expansion.",
+        "**Justice40 Disadvantaged Communities (CEJST v1.0, Nov 2022):** Candidate sites are spatially joined via GeoPandas point-in-polygon against official 2020 Census Tracts mapped to CEJST v1.0 designations (`is_j40_dac`).",
+        "**IRS Section 30C Eligible Tracts (IRS Notice 2024-20 / ANL 30C Portal, 2020 Tracts):** Evaluated independently (`is_30c_eligible`) for Low-Income Community (NMTC) or Non-Urban tract criteria.",
+        "**No Synthetic Fallbacks:** If tract boundaries are missing or a site falls outside verified coverage, eligibility is marked *Unverified* and Section 30C credit estimates are forced to `$0`.",
     ])
 
-    render_heading("Empirical Data Integration (Zero Proxy)", level=3, visual_level="compact")
+    render_heading("Empirical Data Integration & Disclaimers", level=3, visual_level="compact")
     render_semantic_list([
         "**PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties.",
         "**HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand.",
-        "**Supabase PostGIS Transmission:** Calculates true physical distances to high-voltage transmission lines.",
-        "**Section 30C Tax Credits:** Applies statutory IRS Alternative Fuel Vehicle Refueling Property Credit rules.",
+        "**Supabase PostGIS Transmission:** Calculates physical distances to high-voltage transmission lines.",
+        "**Section 30C Planning Estimates:** Credit calculations are planning estimates based on published IRS census-tract guidance (`IRS Notice 2024-20`) and do **not** constitute formal tax or legal advice.",
     ])
 
 st.sidebar.markdown("---")
@@ -506,26 +493,14 @@ if not chargers_df.empty:
 # Executive KPI Metrics
 # ---------------------------------------------------------
 col1, col2, col3, col4, col5 = st.columns(5)
-col1.metric("Total Candidate Sites", f"{len(candidate_df):,}")
-col2.metric(metric_label, f"{metric_val:,}", delta_color="inverse")
-col3.metric(
-    "Justice40 DAC Sites (CEJST)",
-    f"{len(candidate_df[candidate_df['is_j40_dac'] == True]):,}" if not candidate_df.empty else "0",
-)
-col1, col2, col3, col4 = st.columns(4)
 j40_eligible_count = len(candidate_df[candidate_df['is_j40_dac'] == True]) if not candidate_df.empty else 0
+irs_30c_eligible_count = len(candidate_df[candidate_df['is_30c_eligible'] == True]) if not candidate_df.empty else 0
 avg_aadt_val = int(candidate_df['aadt_index'].mean()) if not candidate_df.empty else 0
 col1.metric("Total Candidate Sites", f"{len(candidate_df):,}")
 col2.metric(metric_label, f"{metric_val:,}", delta_color="inverse")
-col3.metric("Justice40 Eligible Sites", f"{j40_eligible_count:,}")
-col4.metric(
-    "IRS 30C Eligible Sites",
-    f"{len(candidate_df[candidate_df['is_30c_eligible'] == True]):,}" if not candidate_df.empty else "0",
-)
-col5.metric(
-    "Avg PennDOT AADT", 
-    f"{avg_aadt_val:,}"
-)
+col3.metric("Justice40 DAC Sites (CEJST)", f"{j40_eligible_count:,}")
+col4.metric("IRS 30C Eligible Sites", f"{irs_30c_eligible_count:,}")
+col5.metric("Avg PennDOT AADT", f"{avg_aadt_val:,}")
 
 if candidate_df.empty:
     alert_live_region.announce("No candidate sites match the current filter settings.")
@@ -536,7 +511,8 @@ else:
     kpi_live_region.announce(
         f"KPI summary updated ({visual_mode}{j40_note}): "
         f"{len(candidate_df):,} candidate sites, {metric_val:,} {metric_label.lower()}, "
-        f"{j40_eligible_count:,} Justice40 eligible, average AADT {avg_aadt_val:,}."
+        f"{j40_eligible_count:,} Justice40 DAC, {irs_30c_eligible_count:,} IRS 30C eligible, "
+        f"average AADT {avg_aadt_val:,}."
     )
 
 # ---------------------------------------------------------
@@ -645,8 +621,6 @@ tooltip = {
         "Vintage: {dataset_vintage}<br/>"
         "<i>Click or use the Site Selector below to load Empirical Site Dossier</i>"
     ),
-    "style": {"color": "white", "backgroundColor": "#0d1117", "border": "1px solid #30363d", "fontFamily": "Consolas, monospace", "fontSize": "12px"}
-    "html": "<b>{site_title}</b><br/><i>Click or use the Site Selector below to load Empirical Site Dossier</i>",
     "style": get_pydeck_tooltip_style(),
 }
 
@@ -957,14 +931,10 @@ if selected_site:
                 f"({selected_site.get('dataset_vintage', DEFAULT_VINTAGE)}). "
                 "Not formal tax or legal advice."
             )
-            st.markdown(f"🏛️ **Section 30C Tax Credit:** `- ${int(tax_credit):,}`")
-            st.markdown(f"💰 **Net Project CAPEX:** **`${int(net_capex):,}`**")
-            st.markdown(f"{decorative_icon('🏛️')} **Section 30C Tax Credit:** `- ${int(tax_credit):,}`", unsafe_allow_html=True)
-            st.markdown(f"{decorative_icon('💰')} **Net Project CAPEX:** **`${int(net_capex):,}`**", unsafe_allow_html=True)
             roi_live_region.announce(
-                f"Section 30C ROI updated for {selected_site.get('site_title', 'Unknown Site')} "
+                f"Section 30C ROI planning estimate updated for {selected_site.get('site_title', 'Unknown Site')} "
                 f"({ports} ports at {power}): Gross CAPEX ${int(gross_capex):,}, "
-                f"tax credit ${int(tax_credit):,}, net CAPEX ${int(net_capex):,}."
+                f"credit planning estimate ${int(tax_credit):,}, net CAPEX ${int(net_capex):,}."
             )
         else:
             st.markdown(f"{decorative_icon('✅')} **Grid Capacity:** Verified active load profile.", unsafe_allow_html=True)
@@ -975,12 +945,4 @@ if selected_site:
 
 else:
     roi_live_region.clear()
-    st.info("👆 Click any 3D pillar (candidate gas station) or green pad (active EV charger) on the map to load its empirical due diligence dossier here.")
-            st.markdown(f"{decorative_icon('🏛️')} **Section 30C Tax Credit:** `- ${int(tax_credit):,}`", unsafe_allow_html=True)
-            st.markdown(f"{decorative_icon('💰')} **Net Project CAPEX:** **`${int(net_capex):,}`**", unsafe_allow_html=True)
-        else:
-            st.markdown(f"{decorative_icon('✅')} **Grid Capacity:** Verified active load profile.", unsafe_allow_html=True)
-            st.markdown(f"{decorative_icon('✅')} **Site Permitting:** Complete and Operational.", unsafe_allow_html=True)
-
-else:
     st.info("Click any 3D pillar (candidate gas station) or green pad (active EV charger) on the map, or choose a site using the keyboard-accessible **Site Selector** above, to load its empirical due diligence dossier here.")

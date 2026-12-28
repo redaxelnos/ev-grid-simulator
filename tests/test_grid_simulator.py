@@ -138,7 +138,7 @@ def test_load_data_sends_server_filters_and_clips_to_county_polygons(
         patch("requests.Session.get", return_value=mock_response) as mock_get,
         patch("psycopg2.connect", side_effect=RuntimeError("offline test")),
     ):
-        candidate_df, chargers_df, _ = grid_simulator_module.load_data.__wrapped__()
+        candidate_df, chargers_df, *_ = grid_simulator_module.load_data.__wrapped__()
 
     mock_get.assert_called_once()
     called_url = mock_get.call_args.args[0]
@@ -171,7 +171,7 @@ def test_load_data_handles_empty_nrel_response(grid_simulator_module, monkeypatc
         patch("requests.Session.get", return_value=mock_response),
         patch("psycopg2.connect", side_effect=RuntimeError("offline test")),
     ):
-        candidate_df, chargers_df, _ = grid_simulator_module.load_data.__wrapped__()
+        candidate_df, chargers_df, *_ = grid_simulator_module.load_data.__wrapped__()
 
     assert chargers_df.empty
     assert not candidate_df.empty
@@ -192,7 +192,7 @@ def test_load_data_falls_back_offline_on_request_exception(grid_simulator_module
         patch("psycopg2.connect", side_effect=RuntimeError("offline test")),
         patch.object(grid_simulator_module.st.sidebar, "warning") as mock_warning,
     ):
-        candidate_df, chargers_df, _ = grid_simulator_module.load_data.__wrapped__()
+        candidate_df, chargers_df, *_ = grid_simulator_module.load_data.__wrapped__()
 
     assert chargers_df.empty
     assert not candidate_df.empty

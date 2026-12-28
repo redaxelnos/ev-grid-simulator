@@ -211,14 +211,18 @@ def test_grid_simulator_cache_data_has_finite_ttl():
     source = (REPO_ROOT / "grid_simulator.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     load_data_node = next(
-        node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "load_data"
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "load_data"
     )
     ttl_values = []
     for dec in load_data_node.decorator_list:
         if isinstance(dec, ast.Call):
-            for kw in dec.keywords:
-                if kw.arg == "ttl" and isinstance(kw.value, ast.Constant):
-                    ttl_values.append(kw.value.value)
+            ttl_values.extend(
+                kw.value.value
+                for kw in dec.keywords
+                if kw.arg == "ttl" and isinstance(kw.value, ast.Constant)
+            )
     assert ttl_values, "@st.cache_data on load_data() must configure a ttl parameter"
     assert isinstance(ttl_values[0], (int, float)) and ttl_values[0] > 0
 
@@ -278,7 +282,9 @@ def test_streamlit_app_starts_cleanly_without_manifest(monkeypatch, tmp_path: Pa
     assert "data_manifest.json" in sidebar_warnings
 
 
-def test_streamlit_app_shows_explicit_fallback_label_when_traffic_missing(monkeypatch, tmp_path: Path):
+def test_streamlit_app_shows_explicit_fallback_label_when_traffic_missing(
+    monkeypatch, tmp_path: Path
+):
     import streamlit as st
 
     st.cache_data.clear()

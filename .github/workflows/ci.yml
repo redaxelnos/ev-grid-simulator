@@ -22,12 +22,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install flake8==7.1.1
+          pip install ruff==0.17.6
 
-      - name: Lint with flake8
+      - name: Lint and format check with Ruff
         run: |
-          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
-          flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+          ruff check .
+          ruff format --check .
 
       - name: Verify syntax and dependency imports
         run: |

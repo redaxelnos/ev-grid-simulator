@@ -577,6 +577,10 @@ with st.spinner("Loading empirical PennDOT traffic data, HUD MUD records, verifi
 
 if provenance.get("fatal_error"):
     st.error(provenance["fatal_error"])
+    st.info(
+        "Verify that the bundled geospatial datasets are present in the repository root "
+        "(see README.md for setup instructions), then click **Retry Data Load**."
+    )
     st.button("🔄 Retry Data Load", on_click=_retry_data_load, key="retry_fatal_data_load")
 
 for warning_msg in provenance.get("tract_warnings", []):
@@ -613,8 +617,12 @@ if chargers_prov.get("source") == "bundled_fallback":
         f"({chargers_prov.get('row_count', 0)} stations)."
     )
 
-for warn_msg in provenance.get("warnings", []):
-    st.sidebar.warning(f"⚠️ {warn_msg}")
+if provenance.get("warnings"):
+    for warn_msg in provenance.get("warnings", []):
+        st.sidebar.warning(f"⚠️ {warn_msg}")
+    st.sidebar.caption(
+        "Setup hint: Configure optional API and PostGIS credentials locally (see README.md) to enable live telemetry."
+    )
 
 unavailable_sources = [
     name
@@ -632,7 +640,13 @@ if unavailable_sources and not provenance.get("fatal_error"):
         "One or more upstream datasets are currently unavailable. Affected metrics are marked as "
         "`Unavailable` or incomplete rather than substituted with placeholder constants."
     )
-    st.sidebar.button("🔄 Retry Data Load", on_click=_retry_data_load, key="retry_sidebar_data_load")
+if (unavailable_sources or provenance.get("warnings")) and not provenance.get("fatal_error"):
+    st.sidebar.button(
+        "🔄 Retry Data Load",
+        on_click=_retry_data_load,
+        key="retry_sidebar_data_load",
+        use_container_width=True,
+    )
 
 j40_emptied = False
 if j40_filter and not candidate_df.empty:

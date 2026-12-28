@@ -57,6 +57,9 @@ class DataEnvelope(Generic[T]):
             "warning": self.warning,
         }
 
+FEET_PER_MILE = 5280.0
+_INDEX_CONFLICT_COLS = ("index", "index_left", "index_right", "level_0")
+
 
 def load_manifest(manifest_path: str | Path = "data_manifest.json") -> dict[str, Any]:
     """Load data_manifest.json if present; return graceful unavailable structure if absent."""
@@ -490,6 +493,45 @@ def load_chargers(
     )
 
 
+def join_nearest_miles(
+    base_2272: gpd.GeoDataFrame,
+    target_gdf: gpd.GeoDataFrame,
+    distance_col: str,
+    extra_cols: list[str] | tuple[str, ...] | None = None,
+) -> pd.DataFrame:
+    """Join each geometry in base_2272 to its nearest feature in target_gdf (EPSG:2272) with distance in miles."""
+    selected_cols = list(
+        dict.fromkeys(
+            col
+            for col in (extra_cols or ())
+            if col not in ("geometry", distance_col) and col in target_gdf.columns
+        )
+    )
+    output_cols = [distance_col, *selected_cols]
+
+    if base_2272.empty:
+        return pd.DataFrame(columns=output_cols)
+
+    if target_gdf.empty:
+        return pd.DataFrame({col: np.nan for col in output_cols}, index=range(len(base_2272)))
+
+    base_geom = base_2272[["geometry"]].reset_index(drop=True)
+    target_m = target_gdf.to_crs(epsg=2272).reset_index(drop=True)
+    target_m = target_m.drop(columns=[col for col in _INDEX_CONFLICT_COLS if col in target_m.columns])
+    target_subset = target_m[["geometry", *selected_cols]]
+
+    joined = gpd.sjoin_nearest(
+        base_geom,
+        target_subset,
+        how="left",
+        distance_col="_sjoin_dist_feet",
+    )
+    joined = joined[~joined.index.duplicated(keep="first")].reset_index(drop=True)
+    joined[distance_col] = joined["_sjoin_dist_feet"] / FEET_PER_MILE
+
+    return pd.DataFrame(joined[output_cols])
+
+
 def compute_site_metrics(
     gas_stations_gdf: gpd.GeoDataFrame,
     local_chargers_gdf: gpd.GeoDataFrame,
@@ -501,33 +543,29 @@ def compute_site_metrics(
     tract_warnings_out: list[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Run EPSG:2272 nearest-neighbor spatial joins and compute empirical site metrics."""
-    gas_m = gas_stations_gdf.to_crs(epsg=2272).reset_index(drop=True)
-    gas_m = gas_m.drop(
-        columns=[col for col in ["index", "index_left", "index_right", "level_0"] if col in gas_m.columns]
-    )
+    gas_final = gas_stations_gdf.reset_index(drop=True).copy()
+    gas_final = gas_final.drop(columns=[col for col in _INDEX_CONFLICT_COLS if col in gas_final.columns])
+    if gas_final.crs is not None and gas_final.crs.to_epsg() != 4326:
+        gas_final = gas_final.to_crs(epsg=4326)
+    gas_2272 = gas_final.to_crs(epsg=2272).reset_index(drop=True)
 
     # 1. Nearest DCFC Charger Join (EPSG:2272)
-    if not local_chargers_gdf.empty and not gas_m.empty:
+    if not local_chargers_gdf.empty and not gas_2272.empty:
         chargers_copy = local_chargers_gdf.copy()
         chargers_copy["target_lon"] = chargers_copy.geometry.x
         chargers_copy["target_lat"] = chargers_copy.geometry.y
 
-        chargers_m = chargers_copy.to_crs(epsg=2272).reset_index(drop=True)
-        chargers_m = chargers_m.drop(
-            columns=[col for col in ["index", "index_left", "index_right", "level_0"] if col in chargers_m.columns]
+        charger_cols = ["station_name", "target_lon", "target_lat", "ev_dc_fast_num", "ev_network"]
+        charger_nearest = join_nearest_miles(
+            gas_2272,
+            chargers_copy,
+            distance_col="dist_miles",
+            extra_cols=charger_cols,
         )
-
-        nearest_join = gpd.sjoin_nearest(
-            gas_m,
-            chargers_m[["geometry", "station_name", "target_lon", "target_lat", "ev_dc_fast_num", "ev_network"]],
-            how="left",
-            distance_col="dist_feet",
-        )
-        nearest_join = nearest_join[~nearest_join.index.duplicated(keep="first")].reset_index(drop=True)
-        nearest_join["dist_miles"] = (nearest_join["dist_feet"] / 5280.0).round(2)
-        gas_final = nearest_join.to_crs(epsg=4326)
+        for col in charger_cols:
+            gas_final[col] = charger_nearest[col]
+        gas_final["dist_miles"] = charger_nearest["dist_miles"].round(2)
     else:
-        gas_final = gas_stations_gdf.reset_index(drop=True).copy()
         gas_final["dist_miles"] = np.nan
         gas_final["target_lon"] = np.nan
         gas_final["target_lat"] = np.nan
@@ -535,50 +573,34 @@ def compute_site_metrics(
         gas_final["station_name"] = "Unavailable"
 
     # 2. Transmission Distance Join (EPSG:2272)
-    if not transmission_gdf.empty and not gas_final.empty:
-        gas_final_m = gas_final.to_crs(epsg=2272).reset_index(drop=True)
-        gas_final_m = gas_final_m.drop(
-            columns=[col for col in ["index", "index_left", "index_right", "level_0"] if col in gas_final_m.columns]
+    if not transmission_gdf.empty and not gas_2272.empty:
+        trans_nearest = join_nearest_miles(
+            gas_2272,
+            transmission_gdf,
+            distance_col="trans_dist_miles",
         )
-
-        trans_m = transmission_gdf.to_crs(epsg=2272).reset_index(drop=True)
-        trans_m = trans_m.drop(
-            columns=[col for col in ["index", "index_left", "index_right", "level_0"] if col in trans_m.columns]
-        )
-
-        trans_nearest = gpd.sjoin_nearest(gas_final_m, trans_m, how="left", distance_col="trans_dist_feet")
-        trans_nearest = trans_nearest[~trans_nearest.index.duplicated(keep="first")].reset_index(drop=True)
-        gas_final["trans_dist_miles"] = (trans_nearest["trans_dist_feet"] / 5280.0).round(2)
+        gas_final["trans_dist_miles"] = trans_nearest["trans_dist_miles"].round(2)
     else:
         gas_final["trans_dist_miles"] = np.nan
 
     # 3. PennDOT Traffic Spatial Join (EPSG:2272, Case-Insensitive Resolution)
-    if not traffic_gdf.empty and not gas_final.empty:
-        gas_final_m = gas_final.to_crs(epsg=2272).reset_index(drop=True)
-        drop_cols = [
-            col
-            for col in ["index", "index_left", "index_right", "level_0", "CUR_AADT", "cur_aadt", "TRK_PCT", "trk_pct"]
-            if col in gas_final_m.columns
-        ]
-        gas_final_m = gas_final_m.drop(columns=drop_cols)
-
-        traffic_m = traffic_gdf.to_crs(epsg=2272).reset_index(drop=True)
-        traffic_m = traffic_m.drop(
-            columns=[col for col in ["index", "index_left", "index_right", "level_0"] if col in traffic_m.columns]
-        )
-
-        traffic_nearest = gpd.sjoin_nearest(gas_final_m, traffic_m, how="left", distance_col="traffic_dist_feet")
-        traffic_nearest = traffic_nearest[~traffic_nearest.index.duplicated(keep="first")].reset_index(drop=True)
-
+    if not traffic_gdf.empty and not gas_2272.empty:
         aadt_col = (
             "CUR_AADT"
-            if "CUR_AADT" in traffic_nearest.columns
-            else ("cur_aadt" if "cur_aadt" in traffic_nearest.columns else None)
+            if "CUR_AADT" in traffic_gdf.columns
+            else ("cur_aadt" if "cur_aadt" in traffic_gdf.columns else None)
         )
         trk_col = (
             "TRK_PCT"
-            if "TRK_PCT" in traffic_nearest.columns
-            else ("trk_pct" if "trk_pct" in traffic_nearest.columns else None)
+            if "TRK_PCT" in traffic_gdf.columns
+            else ("trk_pct" if "trk_pct" in traffic_gdf.columns else None)
+        )
+        traffic_extra_cols = [col for col in (aadt_col, trk_col) if col is not None]
+        traffic_nearest = join_nearest_miles(
+            gas_2272,
+            traffic_gdf,
+            distance_col="traffic_dist_miles",
+            extra_cols=traffic_extra_cols,
         )
 
         gas_final["aadt_index"] = (
@@ -596,48 +618,30 @@ def compute_site_metrics(
         gas_final["trk_pct"] = np.nan
 
     # 4. HUD MUD Spatial Join (EPSG:2272, Case-Insensitive Resolution)
-    if not mud_gdf.empty and not gas_final.empty:
-        gas_final_m = gas_final.to_crs(epsg=2272).reset_index(drop=True)
-        drop_cols = [
-            col
-            for col in [
-                "index",
-                "index_left",
-                "index_right",
-                "level_0",
-                "PROPERTY_NAME_TEXT",
-                "property_name_text",
-                "TOTAL_UNIT_COUNT",
-                "total_unit_count",
-            ]
-            if col in gas_final_m.columns
-        ]
-        gas_final_m = gas_final_m.drop(columns=drop_cols)
-
-        mud_m = mud_gdf.to_crs(epsg=2272).reset_index(drop=True)
-        mud_m = mud_m.drop(
-            columns=[col for col in ["index", "index_left", "index_right", "level_0"] if col in mud_m.columns]
-        )
-
-        mud_nearest = gpd.sjoin_nearest(gas_final_m, mud_m, how="left", distance_col="mud_dist_feet")
-        mud_nearest = mud_nearest[~mud_nearest.index.duplicated(keep="first")].reset_index(drop=True)
-
+    if not mud_gdf.empty and not gas_2272.empty:
         name_col = (
             "PROPERTY_NAME_TEXT"
-            if "PROPERTY_NAME_TEXT" in mud_nearest.columns
-            else ("property_name_text" if "property_name_text" in mud_nearest.columns else None)
+            if "PROPERTY_NAME_TEXT" in mud_gdf.columns
+            else ("property_name_text" if "property_name_text" in mud_gdf.columns else None)
         )
         unit_col = (
             "TOTAL_UNIT_COUNT"
-            if "TOTAL_UNIT_COUNT" in mud_nearest.columns
-            else ("total_unit_count" if "total_unit_count" in mud_nearest.columns else None)
+            if "TOTAL_UNIT_COUNT" in mud_gdf.columns
+            else ("total_unit_count" if "total_unit_count" in mud_gdf.columns else None)
+        )
+        mud_extra_cols = [col for col in (name_col, unit_col) if col is not None]
+        mud_nearest = join_nearest_miles(
+            gas_2272,
+            mud_gdf,
+            distance_col="mud_dist_miles",
+            extra_cols=mud_extra_cols,
         )
 
         gas_final["nearest_mud_name"] = mud_nearest[name_col].fillna("Unavailable") if name_col else "Unavailable"
         gas_final["nearest_mud_units"] = (
             pd.to_numeric(mud_nearest[unit_col], errors="coerce").astype(float) if unit_col else np.nan
         )
-        gas_final["mud_dist_miles"] = (mud_nearest["mud_dist_feet"] / 5280.0).round(2)
+        gas_final["mud_dist_miles"] = mud_nearest["mud_dist_miles"].round(2)
     else:
         gas_final["nearest_mud_name"] = "Unavailable"
         gas_final["nearest_mud_units"] = np.nan

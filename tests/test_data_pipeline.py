@@ -15,11 +15,6 @@ from shapely.geometry import LineString, Point
 from streamlit.testing.v1 import AppTest
 
 from data_loader import (
-    DEFAULT_FALLBACK_AADT,
-    DEFAULT_FALLBACK_CHARGER_DIST_MILES,
-    DEFAULT_FALLBACK_MUD_DIST_MILES,
-    DEFAULT_FALLBACK_TRANS_DIST_MILES,
-    DEFAULT_FALLBACK_TRK_PCT,
     compute_site_metrics,
     join_nearest_miles,
     load_chargers,
@@ -236,7 +231,7 @@ def test_compute_site_metrics_reprojects_gas_once_and_preserves_fallbacks():
     assert epsg_2272_calls_for_gas == 1
     assert cand_df["trans_dist_miles"].nunique() > 5
 
-    # Verify fallback values when all optional target GeoDataFrames are empty
+    # Verify unavailable/NaN values when all optional target GeoDataFrames are empty
     empty_gdf = gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
     fallback_df, fallback_ch_df = compute_site_metrics(
         gas_stations_gdf=gas_stations_gdf.iloc[:3].copy(),
@@ -246,13 +241,17 @@ def test_compute_site_metrics_reprojects_gas_once_and_preserves_fallbacks():
         mud_gdf=empty_gdf,
     )
     assert fallback_ch_df.empty
-    assert (fallback_df["dist_miles"] == DEFAULT_FALLBACK_CHARGER_DIST_MILES).all()
-    assert (fallback_df["trans_dist_miles"] == DEFAULT_FALLBACK_TRANS_DIST_MILES).all()
-    assert (fallback_df["aadt_index"] == DEFAULT_FALLBACK_AADT).all()
-    assert (fallback_df["trk_pct"] == DEFAULT_FALLBACK_TRK_PCT).all()
-    assert (fallback_df["mud_dist_miles"] == DEFAULT_FALLBACK_MUD_DIST_MILES).all()
-    assert (fallback_df["nearest_mud_name"] == "None").all()
-    assert (fallback_df["nearest_mud_units"] == 0).all()
+    assert fallback_df["dist_miles"].isna().all()
+    assert fallback_df["target_lon"].isna().all()
+    assert fallback_df["target_lat"].isna().all()
+    assert (fallback_df["ev_network"] == "Unavailable").all()
+    assert (fallback_df["station_name"] == "Unavailable").all()
+    assert fallback_df["trans_dist_miles"].isna().all()
+    assert fallback_df["aadt_index"].isna().all()
+    assert fallback_df["trk_pct"].isna().all()
+    assert fallback_df["mud_dist_miles"].isna().all()
+    assert (fallback_df["nearest_mud_name"] == "Unavailable").all()
+    assert fallback_df["nearest_mud_units"].isna().all()
 
 
 def test_penndot_etl_fetch_validate_write_and_manifest(tmp_path: Path):
@@ -418,7 +417,7 @@ def test_streamlit_app_shows_explicit_fallback_label_when_traffic_missing(monkey
     assert not at.exception
     aadt_metrics = [m for m in at.metric if "AADT" in m.label]
     assert aadt_metrics
-    assert "Fallback Constant" in aadt_metrics[0].label
-    assert aadt_metrics[0].value == "5,500"
+    assert aadt_metrics[0].value == "Unavailable"
+    assert "unavailable" in (aadt_metrics[0].delta or "").lower()
     sidebar_warnings = " ".join(w.value for w in at.sidebar.warning)
     assert "dlc_traffic.parquet" in sidebar_warnings

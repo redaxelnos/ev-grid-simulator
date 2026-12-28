@@ -10,6 +10,10 @@ import warnings
 from shapely.geometry import shape
 from shapely import wkt
 from a11y_helpers import (
+    inject_a11y_styles,
+    mount_live_region,
+    render_heading,
+    render_semantic_list,
     decorative_icon,
     inject_a11y_styles,
     render_accessible_table,
@@ -38,6 +42,11 @@ st.markdown("""
 """, unsafe_allow_html=True)
 inject_a11y_styles(theme="dark")
 
+st.title("⚡ EV Grid Command & Empirical Analytics Terminal (DLC Footprint)")
+inject_a11y_styles()
+kpi_live_region = mount_live_region("ev-kpi-status", politeness="polite")
+roi_live_region = mount_live_region("ev-roi-status", politeness="polite")
+alert_live_region = mount_live_region("ev-alert-status", politeness="assertive")
 render_heading("EV Grid Command & Empirical Analytics Terminal (DLC Footprint)", level=1, emoji="⚡")
 
 # ---------------------------------------------------------
@@ -59,27 +68,40 @@ j40_filter = st.sidebar.checkbox(
     help="Filter the map to candidate sites located within Disadvantaged Communities."
 )
 
+with st.sidebar.expander("🧠 Methodology & Critical Context", expanded=True):
+    render_heading("The Visual Metaphor: Pillars vs. Glowing Pads", level=3, visual_level="compact")
+    render_semantic_list([
+        "**Neon Green Glowing Pads:** These represent active DC Fast-Charging hubs (grid deficit = 0; network anchors).",
+        "**Extruded 3D Pillars:** Candidate gas station brownfield conversions possessing paved lanes, high canopies, and retail amenities.",
+    ])
 with st.sidebar.expander("Methodology & Critical Context", expanded=True):
     st.markdown("""
     **The Visual Metaphor: Pillars vs. Glowing Pads**
     *   **Neon Green Glowing Pads:** These represent active DC Fast-Charging hubs (grid deficit = 0; network anchors).
     *   **Extruded 3D Pillars:** Candidate gas station brownfield conversions possessing paved lanes, high canopies, and retail amenities.
 
-    **Why a 2.0 Mile Threshold?**
-    *   In urban topologies like Allegheny County, a 2-mile spatial gap is a structural barrier. For the 30%+ of residents in multi-unit dwellings (MUDs) who cannot charge at home, driving over 2 miles is infeasible.
+    render_heading("Why a 2.0 Mile Threshold?", level=3, visual_level="compact")
+    render_semantic_list([
+        "In urban topologies like Allegheny County, a 2-mile spatial gap is a structural barrier. For the 30%+ of residents in multi-unit dwellings (MUDs) who cannot charge at home, driving over 2 miles is infeasible.",
+    ])
 
-    **Grid Thermal Limits & Make-Ready Upgrades**
-    *   A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. **Magenta** sites require utility Make-Ready upgrades.
+    render_heading("Grid Thermal Limits & Make-Ready Upgrades", level=3, visual_level="compact")
+    render_semantic_list([
+        "A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. **Magenta** sites require utility Make-Ready upgrades.",
+    ])
 
-    **Justice40 & Equity**
-    *   Prioritizes federal clean energy investments in Disadvantaged Communities (DACs) to ensure equitable grid expansion.
+    render_heading("Justice40 & Equity", level=3, visual_level="compact")
+    render_semantic_list([
+        "Prioritizes federal clean energy investments in Disadvantaged Communities (DACs) to ensure equitable grid expansion.",
+    ])
 
-    **Empirical Data Integration (Zero Proxy)**
-    *   **PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties.
-    *   **HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand.
-    *   **Supabase PostGIS Transmission:** Calculates true physical distances to high-voltage transmission lines.
-    *   **Section 30C Tax Credits:** Applies statutory IRS Alternative Fuel Vehicle Refueling Property Credit rules.
-    """)
+    render_heading("Empirical Data Integration (Zero Proxy)", level=3, visual_level="compact")
+    render_semantic_list([
+        "**PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties.",
+        "**HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand.",
+        "**Supabase PostGIS Transmission:** Calculates true physical distances to high-voltage transmission lines.",
+        "**Section 30C Tax Credits:** Applies statutory IRS Alternative Fuel Vehicle Refueling Property Credit rules.",
+    ])
 
 st.sidebar.markdown("---")
 render_heading("Spatial Parameters", level=2, emoji="📐", sidebar=True)
@@ -385,13 +407,27 @@ if not chargers_df.empty:
 # Executive KPI Metrics
 # ---------------------------------------------------------
 col1, col2, col3, col4 = st.columns(4)
+j40_eligible_count = len(candidate_df[candidate_df['is_j40_dac'] == True]) if not candidate_df.empty else 0
+avg_aadt_val = int(candidate_df['aadt_index'].mean()) if not candidate_df.empty else 0
 col1.metric("Total Candidate Sites", f"{len(candidate_df):,}")
 col2.metric(metric_label, f"{metric_val:,}", delta_color="inverse")
-col3.metric("Justice40 Eligible Sites", f"{len(candidate_df[candidate_df['is_j40_dac'] == True]):,}" if not candidate_df.empty else "0")
+col3.metric("Justice40 Eligible Sites", f"{j40_eligible_count:,}")
 col4.metric(
     "Avg PennDOT AADT", 
-    f"{int(candidate_df['aadt_index'].mean()):,}" if not candidate_df.empty else "0"
+    f"{avg_aadt_val:,}"
 )
+
+if candidate_df.empty:
+    alert_live_region.announce("No candidate sites match the current filter settings.")
+    kpi_live_region.clear()
+else:
+    alert_live_region.clear()
+    j40_note = ", Justice40 filter active" if j40_filter else ""
+    kpi_live_region.announce(
+        f"KPI summary updated ({visual_mode}{j40_note}): "
+        f"{len(candidate_df):,} candidate sites, {metric_val:,} {metric_label.lower()}, "
+        f"{j40_eligible_count:,} Justice40 eligible, average AADT {avg_aadt_val:,}."
+    )
 
 # ---------------------------------------------------------
 # PyDeck Layers & View
@@ -641,6 +677,8 @@ map_clicked_type = None
 map_selection_sig = None
 # Synchronized Keyboard & Pointer Site Catalog
 # ---------------------------------------------------------
+st.markdown("---")
+render_heading("📋 Empirical Site Due Diligence Dossier & ROI Engine", level=2, visual_level=3)
 site_catalog = {}
 site_labels = {}
 site_coords = {}
@@ -783,7 +821,7 @@ if selected_site:
     col_a, col_b, col_c = st.columns(3)
     
     with col_a:
-        st.markdown(f"### {selected_site.get('site_title', 'Unknown Site')}")
+        render_heading(selected_site.get('site_title', 'Unknown Site'), level=3)
         if site_type == "candidate":
             st.markdown(f"**Classification:** {selected_site.get('status', 'N/A')}")
             st.markdown(f"**Coordinates:** `{selected_site.get('source_lat', 0):.5f}, {selected_site.get('source_lon', 0):.5f}`")
@@ -796,6 +834,7 @@ if selected_site:
             
     with col_b:
         if site_type == "candidate":
+            render_heading("⚡ Grid & MUD Density Telemetry", level=4)
             render_heading("Grid & MUD Density Telemetry", level=4, emoji="⚡")
             st.markdown(f"**Transmission Gap:** `~{selected_site.get('trans_dist_miles', 0.0)} miles [PostGIS]`")
             st.markdown(f"**Feeder Thermal Headroom:** `{selected_site.get('feeder_headroom_pct', 0.0)}%`")
@@ -810,11 +849,13 @@ if selected_site:
             else:
                  st.success("Stable Feeder Capacity: High hosting capacity available.")
         else:
+            render_heading("⚡ Operating Grid Anchor Telemetry", level=4)
             render_heading("Operating Grid Anchor Telemetry", level=4, emoji="⚡")
             st.success("Active Load Verified: Fully operational DC Fast Charging hub.")
             st.markdown("**Grid Deficit:** `0.00 miles` (System Baseline Node)")
             
     with col_c:
+        render_heading("⚙️ Section 30C Tax Credit & ROI Calculator", level=4)
         render_heading("Section 30C Tax Credit & ROI Calculator", level=4, emoji="⚙️")
         if site_type == "candidate":
             ports = st.number_input("Active Ports", min_value=2, max_value=20, value=4, step=2)
@@ -849,6 +890,23 @@ if selected_site:
             
             st.markdown("---")
             st.markdown(f"**Gross CAPEX:** `${int(gross_capex):,}`")
+            st.markdown(f"🏛️ **Section 30C Tax Credit:** `- ${int(tax_credit):,}`")
+            st.markdown(f"💰 **Net Project CAPEX:** **`${int(net_capex):,}`**")
+            roi_live_region.announce(
+                f"Section 30C ROI updated for {selected_site.get('site_title', 'Unknown Site')} "
+                f"({ports} ports at {power}): Gross CAPEX ${int(gross_capex):,}, "
+                f"tax credit ${int(tax_credit):,}, net CAPEX ${int(net_capex):,}."
+            )
+        else:
+            st.markdown("✅ **Grid Capacity:** Verified active load profile.")
+            st.markdown("✅ **Site Permitting:** Complete and Operational.")
+            roi_live_region.announce(
+                f"Active charging hub selected: {selected_site.get('site_title', 'Unknown Site')}."
+            )
+
+else:
+    roi_live_region.clear()
+    st.info("👆 Click any 3D pillar (candidate gas station) or green pad (active EV charger) on the map to load its empirical due diligence dossier here.")
             st.markdown(f"{decorative_icon('🏛️')} **Section 30C Tax Credit:** `- ${int(tax_credit):,}`", unsafe_allow_html=True)
             st.markdown(f"{decorative_icon('💰')} **Net Project CAPEX:** **`${int(net_capex):,}`**", unsafe_allow_html=True)
         else:

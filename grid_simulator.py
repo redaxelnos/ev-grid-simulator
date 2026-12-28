@@ -9,15 +9,18 @@ import json
 import warnings
 from shapely.geometry import shape
 from shapely import wkt
+from a11y_controls import (
+    render_map_navigation_controls,
+    render_synced_selectbox,
+    sync_selection_from_map,
+)
 from a11y_helpers import (
-    inject_a11y_styles,
-    mount_live_region,
-    render_heading,
-    render_semantic_list,
     decorative_icon,
     inject_a11y_styles,
+    mount_live_region,
     render_accessible_table,
     render_heading,
+    render_semantic_list,
     render_viz_summary,
 )
 from a11y_controls import (
@@ -37,12 +40,10 @@ st.set_page_config(layout="wide", page_title="EV Grid Command Terminal")
 inject_accessible_theme()
 inject_a11y_styles(theme="dark")
 
-st.title("⚡ EV Grid Command & Empirical Analytics Terminal (DLC Footprint)")
-inject_a11y_styles()
+render_heading("EV Grid Command & Empirical Analytics Terminal (DLC Footprint)", level=1, emoji="⚡")
 kpi_live_region = mount_live_region("ev-kpi-status", politeness="polite")
 roi_live_region = mount_live_region("ev-roi-status", politeness="polite")
 alert_live_region = mount_live_region("ev-alert-status", politeness="assertive")
-render_heading("EV Grid Command & Empirical Analytics Terminal (DLC Footprint)", level=1, emoji="⚡")
 
 # ---------------------------------------------------------
 # Sidebar Controls & Education
@@ -63,7 +64,7 @@ j40_filter = st.sidebar.checkbox(
     help="Filter the map to candidate sites located within Disadvantaged Communities."
 )
 
-with st.sidebar.expander("🧠 Methodology & Critical Context", expanded=True):
+with st.sidebar.expander("Methodology & Critical Context", expanded=True):
     render_heading("The Visual Metaphor: Pillars vs. Glowing Pads", level=3, visual_level="compact")
     render_semantic_list([
         "**Neon Green Glowing Pads:** These represent active DC Fast-Charging hubs (grid deficit = 0; network anchors).",
@@ -102,6 +103,87 @@ camera_bearing = st.sidebar.slider("Camera Rotation", min_value=-180, max_value=
 # ---------------------------------------------------------
 # Live Data Fetch & Empirical Processing Pipeline
 # ---------------------------------------------------------
+NREL_NEAREST_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1/nearest.json"
+NREL_ALL_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
+
+
+def compute_footprint_search_circle(county_boundaries, buffer_miles=5.0):
+    """Compute (latitude, longitude, radius_miles) enclosing county_boundaries."""
+    if county_boundaries is None or county_boundaries.empty or "geometry" not in county_boundaries:
+        return None
+
+    valid_boundaries = county_boundaries[
+        county_boundaries.geometry.notna() & ~county_boundaries.geometry.is_empty
+    ]
+    if valid_boundaries.empty:
+        return None
+
+    if valid_boundaries.crs is None:
+        valid_boundaries = valid_boundaries.set_crs("EPSG:4326")
+
+    boundaries_4326 = valid_boundaries.to_crs("EPSG:4326")
+    union_geom = (
+        boundaries_4326.geometry.union_all()
+        if hasattr(boundaries_4326.geometry, "union_all")
+        else boundaries_4326.geometry.unary_union
+    )
+    if union_geom is None or union_geom.is_empty:
+        return None
+
+    centroid_4326 = union_geom.centroid
+    if not (np.isfinite(centroid_4326.x) and np.isfinite(centroid_4326.y)):
+        return None
+
+    boundaries_2272 = boundaries_4326.to_crs(epsg=2272)
+    centroid_2272 = gpd.GeoSeries([centroid_4326], crs="EPSG:4326").to_crs(epsg=2272).iloc[0]
+    minx, miny, maxx, maxy = boundaries_2272.total_bounds
+    if not np.all(np.isfinite([minx, miny, maxx, maxy, centroid_2272.x, centroid_2272.y])):
+        return None
+
+    max_corner_feet = max(
+        np.hypot(centroid_2272.x - x, centroid_2272.y - y)
+        for x in (minx, maxx)
+        for y in (miny, maxy)
+    )
+    if not np.isfinite(max_corner_feet) or max_corner_feet <= 0:
+        return None
+
+    radius_miles = (max_corner_feet / 5280.0) + buffer_miles
+    if not np.isfinite(radius_miles) or radius_miles <= 0:
+        return None
+
+    return (
+        round(float(centroid_4326.y), 6),
+        round(float(centroid_4326.x), 6),
+        round(float(radius_miles), 2),
+    )
+
+
+def build_nrel_request(api_key, county_boundaries, buffer_miles=5.0):
+    """Build NREL endpoint URL and query params for active local DCFC stations."""
+    search_circle = compute_footprint_search_circle(county_boundaries, buffer_miles=buffer_miles)
+    if search_circle is not None:
+        latitude, longitude, radius_miles = search_circle
+        return NREL_NEAREST_URL, {
+            "api_key": api_key,
+            "fuel_type": "ELEC",
+            "ev_charging_level": "dc_fast",
+            "status": "E",
+            "latitude": latitude,
+            "longitude": longitude,
+            "radius": radius_miles,
+            "limit": "all",
+        }
+
+    return NREL_ALL_URL, {
+        "api_key": api_key,
+        "fuel_type": "ELEC",
+        "state": "PA",
+        "ev_charging_level": "dc_fast",
+        "status": "E",
+    }
+
+
 @st.cache_data
 def load_data():
     try:
@@ -122,17 +204,14 @@ def load_data():
 
     # 1. Fetch NREL Chargers
     api_key = st.secrets.get("NREL_API_KEY", "ZKe4KCw4IyoPLtafYKWb6uPdDipAx9To9tOTQGry")
-    nlr_url = (
-        "https://developer.nlr.gov/api/alt-fuel-stations/v1.json?"
-        f"api_key={api_key}&fuel_type=ELEC&state=PA"
-    )
+    nlr_url, nlr_params = build_nrel_request(api_key, county_boundaries)
     
     local_chargers_gdf = gpd.GeoDataFrame(columns=['station_name', 'ev_network', 'ev_dc_fast_num', 'geometry'], geometry='geometry', crs="EPSG:4326")
     session = requests.Session()
     session.trust_env = False
     
     try:
-        response = session.get(nlr_url, timeout=10)
+        response = session.get(nlr_url, params=nlr_params, timeout=10)
         if response.status_code == 200:
             data = response.json()
             stations = data.get('fuel_stations', [])
@@ -636,8 +715,6 @@ with tab_chargers:
 # ---------------------------------------------------------
 # Synchronized Keyboard & Pointer Site Catalog
 # ---------------------------------------------------------
-st.markdown("---")
-render_heading("📋 Empirical Site Due Diligence Dossier & ROI Engine", level=2, visual_level=3)
 site_catalog = {}
 site_labels = {}
 site_coords = {}
@@ -709,10 +786,11 @@ active_site_id = sync_selection_from_map(
 # Dynamic Bottom Drawer: Empirical Site Dossier & ROI Engine
 # ---------------------------------------------------------
 st.markdown("---")
+render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, visual_level=3, emoji="📋")
 render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, emoji="📋")
 
 chosen_site_id = render_synced_selectbox(
-    label="⌨️ Site Selector (Search Candidate Gas Stations & Active Charger Hubs)",
+    label="Site Selector (Search Candidate Gas Stations & Active Charger Hubs)",
     options=list(site_catalog.keys()),
     format_func=lambda sid: site_labels.get(sid, str(sid)),
     state_prefix="ev_site",
@@ -751,7 +829,6 @@ if selected_site:
             
     with col_b:
         if site_type == "candidate":
-            render_heading("⚡ Grid & MUD Density Telemetry", level=4)
             render_heading("Grid & MUD Density Telemetry", level=4, emoji="⚡")
             st.markdown(f"**Transmission Gap:** `~{selected_site.get('trans_dist_miles', 0.0)} miles [PostGIS]`")
             st.markdown(f"**Feeder Thermal Headroom:** `{selected_site.get('feeder_headroom_pct', 0.0)}%`")
@@ -766,13 +843,11 @@ if selected_site:
             else:
                  st.success("Stable Feeder Capacity: High hosting capacity available.")
         else:
-            render_heading("⚡ Operating Grid Anchor Telemetry", level=4)
             render_heading("Operating Grid Anchor Telemetry", level=4, emoji="⚡")
             st.success("Active Load Verified: Fully operational DC Fast Charging hub.")
             st.markdown("**Grid Deficit:** `0.00 miles` (System Baseline Node)")
             
     with col_c:
-        render_heading("⚙️ Section 30C Tax Credit & ROI Calculator", level=4)
         render_heading("Section 30C Tax Credit & ROI Calculator", level=4, emoji="⚙️")
         if site_type == "candidate":
             ports = st.number_input("Active Ports", min_value=2, max_value=20, value=4, step=2)

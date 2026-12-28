@@ -3,11 +3,8 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
-import sys
-from pathlib import Path
-
 import pandas as pd
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -93,6 +90,8 @@ def test_grid_simulator_uses_shared_helpers_and_valid_heading_outline():
     assert 2 in heading_levels
     assert 3 in heading_levels
     assert 4 in heading_levels
+
+
 def test_decorative_icon_hides_emoji_from_assistive_tech():
     rendered = a11y_helpers.decorative_icon("⚡")
     assert 'aria-hidden="true"' in rendered

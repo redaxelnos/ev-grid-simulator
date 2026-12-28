@@ -1,5 +1,12 @@
 """Shared Streamlit accessibility helpers for semantic headings, lists, live regions, and accessible visualizations.
 
+Implements WCAG 2.2 SC 1.3.1 (Info and Relationships) and SC 4.1.3 (Status Messages)
+using Techniques G115, G140, G141, C22, ARIA22, and ARIA19.
+
+Reusable visualization accessibility helpers for Streamlit applications.
+
+Implements WCAG 2.2 SC 1.1.1 (G95, G74, G92, Situation F), SC 1.4.13 (SCR39),
+and SC 4.1.2 (ARIA14, G108) patterns consistently across Streamlit apps.
 Implements WCAG 2.2 SC 1.1.1 (G95, G74, G92, Situation F), SC 1.3.1 (G115, G140, G141, C22),
 SC 1.4.13 (SCR39), SC 4.1.2 (ARIA14, G108), and SC 4.1.3 (ARIA22, ARIA19).
 """
@@ -228,6 +235,33 @@ def mount_live_region(
         container=container,
         visually_hidden=visually_hidden,
     )
+
+
+import math
+from typing import Any, Callable, Mapping, Sequence
+
+import pandas as pd
+import streamlit as st
+
+
+def decorative_icon(emoji: str) -> str:
+    """Wrap a decorative emoji so assistive technologies ignore it (WCAG 1.1.1 Situation F)."""
+    return f'<span aria-hidden="true">{html.escape(emoji)}</span>'
+
+
+def render_heading(
+    text: str,
+    level: int = 2,
+    emoji: str | None = None,
+    sidebar: bool = False,
+) -> None:
+    """Render a semantic HTML heading with an optional aria-hidden decorative emoji."""
+    clamped_level = max(1, min(6, int(level)))
+    escaped_text = html.escape(text)
+    prefix = f"{decorative_icon(emoji)} " if emoji else ""
+    markup = f'<h{clamped_level} class="a11y-heading a11y-h{clamped_level}">{prefix}{escaped_text}</h{clamped_level}>'
+    target = st.sidebar if sidebar else st
+    target.markdown(markup, unsafe_allow_html=True)
 
 
 def get_a11y_css(theme: str = "dark") -> str:

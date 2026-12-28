@@ -9,9 +9,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-INTERNAL_RENDER_COLUMNS = frozenset(
-    {"pillar_color", "arc_color", "arc_target_color", "elevation"}
-)
+INTERNAL_RENDER_COLUMNS = frozenset({"pillar_color", "arc_color", "arc_target_color", "elevation"})
 
 DEFAULT_WEIGHTS: dict[str, float] = {
     "ev_desert": 30.0,
@@ -128,9 +126,7 @@ def compute_suitability_scores(
         factor_scores["grid_proximity"] = sum(grid_parts) / float(len(grid_parts))
 
     if "is_j40_dac" in work.columns:
-        factor_scores["justice40"] = (
-            work["is_j40_dac"].fillna(False).astype(bool).astype(float)
-        )
+        factor_scores["justice40"] = work["is_j40_dac"].fillna(False).astype(bool).astype(float)
 
     if "aadt_index" in work.columns:
         factor_scores["traffic_aadt"] = min_max_normalize(work["aadt_index"], invert=False)

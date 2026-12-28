@@ -140,12 +140,12 @@ def test_suitability_scoring_responds_to_weight_changes_and_zero_weights():
     df = _sample_candidates()
     df.loc[df["site_title"] == "Beta Station", "aadt_index"] = 99999
 
-    traffic_only = {k: 0.0 for k in DEFAULT_WEIGHTS}
+    traffic_only = dict.fromkeys(DEFAULT_WEIGHTS, 0.0)
     traffic_only["traffic_aadt"] = 100.0
     ranked_traffic = compute_suitability_scores(df, traffic_only)
     assert ranked_traffic.iloc[0]["site_title"] == "Beta Station"
 
-    all_zero = {k: 0.0 for k in DEFAULT_WEIGHTS}
+    all_zero = dict.fromkeys(DEFAULT_WEIGHTS, 0.0)
     ranked_zero = compute_suitability_scores(df, all_zero)
     assert (ranked_zero["suitability_score"] == 0.0).all()
     # Deterministic alphabetical tie-breaker

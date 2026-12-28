@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+import importlib
 import sys
+from pathlib import Path
 
 import geopandas as gpd
 import pytest
@@ -13,11 +14,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tract_eligibility import (
-    assign_tract_eligibility,
-    calculate_section_30c_credit,
-    load_tract_dataset,
-)
+_tract_eligibility = importlib.import_module("tract_eligibility")
+assign_tract_eligibility = _tract_eligibility.assign_tract_eligibility
+calculate_section_30c_credit = _tract_eligibility.calculate_section_30c_credit
+load_tract_dataset = _tract_eligibility.load_tract_dataset
 
 PARQUET_PATH = REPO_ROOT / "dlc_census_tracts.parquet"
 METADATA_PATH = REPO_ROOT / "dlc_census_tracts_metadata.json"
@@ -166,12 +166,27 @@ def test_outside_coverage_coordinates_marked_unverified_with_zero_credit() -> No
 def test_section_30c_credit_gating_rules() -> None:
     """Section 30C credits apply 30%/6% capped at $100k/port ONLY for verified 30C-eligible tracts."""
     # Verified 30C eligible with PWA (30%)
-    assert calculate_section_30c_credit(500000.0, 4, True, is_30c_eligible=True, tract_verified=True) == 150000.0
+    assert (
+        calculate_section_30c_credit(500000.0, 4, True, is_30c_eligible=True, tract_verified=True)
+        == 150000.0
+    )
     # Verified 30C eligible without PWA (6%)
-    assert calculate_section_30c_credit(500000.0, 4, False, is_30c_eligible=True, tract_verified=True) == 30000.0
+    assert (
+        calculate_section_30c_credit(500000.0, 4, False, is_30c_eligible=True, tract_verified=True)
+        == 30000.0
+    )
     # Statutory cap at $100,000 per port
-    assert calculate_section_30c_credit(2000000.0, 4, True, is_30c_eligible=True, tract_verified=True) == 400000.0
+    assert (
+        calculate_section_30c_credit(2000000.0, 4, True, is_30c_eligible=True, tract_verified=True)
+        == 400000.0
+    )
     # Verified ineligible (e.g., J40-only tract) -> $0
-    assert calculate_section_30c_credit(500000.0, 4, True, is_30c_eligible=False, tract_verified=True) == 0.0
+    assert (
+        calculate_section_30c_credit(500000.0, 4, True, is_30c_eligible=False, tract_verified=True)
+        == 0.0
+    )
     # Unverified tract -> $0 even if flag were passed as True
-    assert calculate_section_30c_credit(500000.0, 4, True, is_30c_eligible=True, tract_verified=False) == 0.0
+    assert (
+        calculate_section_30c_credit(500000.0, 4, True, is_30c_eligible=True, tract_verified=False)
+        == 0.0
+    )

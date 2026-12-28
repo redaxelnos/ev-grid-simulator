@@ -70,6 +70,111 @@ CACHE_TTL_SECONDS = 900
 NREL_NEAREST_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1/nearest.json"
 NREL_ALL_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
 
+DEFAULT_FALLBACK_AADT = 5500.0
+DEFAULT_FALLBACK_TRK_PCT = 6.0
+DEFAULT_FALLBACK_MUD_DIST_MILES = 2.0
+DEFAULT_FALLBACK_CHARGER_DIST_MILES = 5.0
+MIN_UTILIZATION_PCT = 5.0
+MAX_UTILIZATION_PCT = 35.0
+HOURS_PER_YEAR = 8760.0
+DEFAULT_LOCAL_UTILITY_RATE_KWH = 0.15  # Duquesne Light / PJM commercial blended default ($/kWh)
+DEFAULT_RETAIL_PRICE_KWH = 0.45
+DEFAULT_MONTHLY_OM_PER_PORT = 250.0
+
+
+def _safe_float(value, default: float) -> float:
+    """Convert value to finite float, returning default for None/NaN/unparseable values."""
+    if value is None:
+        return float(default)
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    if not np.isfinite(parsed):
+        return float(default)
+    return parsed
+
+
+def estimate_local_utilization(
+    aadt_index=DEFAULT_FALLBACK_AADT,
+    trk_pct=DEFAULT_FALLBACK_TRK_PCT,
+    nearest_mud_units=0,
+    mud_dist_miles=DEFAULT_FALLBACK_MUD_DIST_MILES,
+    dist_miles=DEFAULT_FALLBACK_CHARGER_DIST_MILES,
+) -> float:
+    """Deterministic heuristic estimator mapping local PennDOT traffic, HUD Multi-Unit Dwelling density,
+    and charger gap signals to a bounded baseline port utilization percentage (5%-35%).
+    """
+    aadt = max(0.0, _safe_float(aadt_index, DEFAULT_FALLBACK_AADT))
+    trk = max(0.0, _safe_float(trk_pct, DEFAULT_FALLBACK_TRK_PCT))
+    mud_units = max(0.0, _safe_float(nearest_mud_units, 0.0))
+    mud_dist = max(0.0, _safe_float(mud_dist_miles, DEFAULT_FALLBACK_MUD_DIST_MILES))
+    charger_gap = max(0.0, _safe_float(dist_miles, DEFAULT_FALLBACK_CHARGER_DIST_MILES))
+
+    base_util = 6.0
+    aadt_boost = min(aadt / 25000.0, 1.0) * 11.0
+    truck_boost = min(trk / 20.0, 1.0) * 3.0
+    mud_proximity = max(0.0, 1.0 - (mud_dist / 3.0))
+    mud_boost = min(mud_units / 300.0, 1.0) * mud_proximity * 6.5
+    gap_boost = min(charger_gap / 5.0, 1.0) * 6.5
+
+    raw_util = base_util + aadt_boost + truck_boost + mud_boost + gap_boost
+    bounded = float(np.clip(raw_util, MIN_UTILIZATION_PCT, MAX_UTILIZATION_PCT))
+    return round(bounded, 1)
+
+
+def calculate_payback_metrics(
+    ports: int,
+    power_kw: float,
+    net_capex: float,
+    utilization_pct: float,
+    retail_price_kwh: float,
+    utility_cost_kwh: float,
+    monthly_om_per_port: float,
+) -> dict:
+    """Calculate annual energy dispensed, revenue, utility + O&M expenses,
+    annual net operating income (NOI), simple payback years, and 5-year cumulative ROI.
+    """
+    ports_val = max(0, int(ports))
+    power_val = max(0.0, _safe_float(power_kw, 0.0))
+    net_capex_val = max(0.0, _safe_float(net_capex, 0.0))
+    util_val = max(0.0, _safe_float(utilization_pct, 0.0))
+    retail_val = max(0.0, _safe_float(retail_price_kwh, 0.0))
+    utility_val = max(0.0, _safe_float(utility_cost_kwh, 0.0))
+    om_val = max(0.0, _safe_float(monthly_om_per_port, 0.0))
+
+    annual_kwh = ports_val * power_val * HOURS_PER_YEAR * (util_val / 100.0)
+    annual_revenue = annual_kwh * retail_val
+    annual_energy_cost = annual_kwh * utility_val
+    annual_om_cost = ports_val * om_val * 12.0
+    annual_operating_cost = annual_energy_cost + annual_om_cost
+    annual_noi = annual_revenue - annual_operating_cost
+
+    if annual_noi <= 0.0:
+        is_viable = False
+        simple_payback_years = None
+    else:
+        is_viable = True
+        simple_payback_years = 0.0 if net_capex_val <= 0.0 else (net_capex_val / annual_noi)
+
+    five_year_net_profit = (5.0 * annual_noi) - net_capex_val
+    five_year_roi_pct = (
+        (five_year_net_profit / net_capex_val) * 100.0 if net_capex_val > 0.0 else None
+    )
+
+    return {
+        "annual_kwh": annual_kwh,
+        "annual_revenue": annual_revenue,
+        "annual_energy_cost": annual_energy_cost,
+        "annual_om_cost": annual_om_cost,
+        "annual_operating_cost": annual_operating_cost,
+        "annual_noi": annual_noi,
+        "is_viable": is_viable,
+        "simple_payback_years": simple_payback_years,
+        "five_year_net_profit": five_year_net_profit,
+        "five_year_roi_pct": five_year_roi_pct,
+    }
+
 
 def _get_secret(key: str, default: str | None = None) -> str | None:
     """Safely read Streamlit secrets or environment variables without failing when secrets.toml is absent."""
@@ -1617,11 +1722,128 @@ def render_app():
                     f"({selected_site.get('dataset_vintage', DEFAULT_VINTAGE)}). "
                     "Not formal tax or legal advice."
                 )
+
+                # Inline Utilization & 5-Year Payback Estimator
+                st.markdown("---")
+                st.markdown("**📈 Utilization & 5-Year Payback Estimator** *(Editable Heuristic)*")
+
+                site_widget_key = str(effective_site_id or selected_site.get("site_title", "site"))
+                default_util = estimate_local_utilization(
+                    aadt_index=selected_site.get("aadt_index", DEFAULT_FALLBACK_AADT),
+                    trk_pct=selected_site.get("trk_pct", DEFAULT_FALLBACK_TRK_PCT),
+                    nearest_mud_units=selected_site.get("nearest_mud_units", 0),
+                    mud_dist_miles=selected_site.get("mud_dist_miles", DEFAULT_FALLBACK_MUD_DIST_MILES),
+                    dist_miles=selected_site.get("dist_miles", DEFAULT_FALLBACK_CHARGER_DIST_MILES),
+                )
+
+                util_pct = st.number_input(
+                    "Port Utilization (% — Editable Heuristic Estimate)",
+                    min_value=1.0,
+                    max_value=100.0,
+                    value=float(default_util),
+                    step=0.5,
+                    key=f"ev_util_pct_{site_widget_key}",
+                    help=(
+                        f"Pre-filled heuristic baseline ({default_util:.1f}%) derived from PennDOT traffic, "
+                        "truck share, HUD Multi-Unit Dwelling density, and nearest-charger gap."
+                    ),
+                )
+                in_col1, in_col2 = st.columns(2)
+                with in_col1:
+                    retail_price = st.number_input(
+                        "Retail Price ($/kWh)",
+                        min_value=0.05,
+                        max_value=2.00,
+                        value=float(DEFAULT_RETAIL_PRICE_KWH),
+                        step=0.01,
+                        format="%.2f",
+                        key=f"ev_retail_price_{site_widget_key}",
+                    )
+                with in_col2:
+                    utility_cost = st.number_input(
+                        "Utility Cost ($/kWh)",
+                        min_value=0.01,
+                        max_value=1.50,
+                        value=float(DEFAULT_LOCAL_UTILITY_RATE_KWH),
+                        step=0.01,
+                        format="%.2f",
+                        key=f"ev_utility_cost_{site_widget_key}",
+                        help="Blended commercial energy rate (default $0.15/kWh for Duquesne Light / PJM).",
+                    )
+                monthly_om = st.number_input(
+                    "Monthly O&M per Port ($/mo)",
+                    min_value=0.0,
+                    max_value=5000.0,
+                    value=float(DEFAULT_MONTHLY_OM_PER_PORT),
+                    step=25.0,
+                    key=f"ev_monthly_om_{site_widget_key}",
+                )
+
+                payback = calculate_payback_metrics(
+                    ports=int(ports),
+                    power_kw=float(kw_val),
+                    net_capex=float(breakdown.net_capex),
+                    utilization_pct=float(util_pct),
+                    retail_price_kwh=float(retail_price),
+                    utility_cost_kwh=float(utility_cost),
+                    monthly_om_per_port=float(monthly_om),
+                )
+
+                payback_str = (
+                    f"{payback['simple_payback_years']:.2f} yrs"
+                    if payback["is_viable"] and payback["simple_payback_years"] is not None
+                    else "Not viable"
+                )
+                roi_5yr_str = (
+                    f"{payback['five_year_roi_pct']:+.1f}%"
+                    if payback["five_year_roi_pct"] is not None
+                    else "N/A"
+                )
+
+                st.markdown(f"**Annual Energy Dispensed:** `{int(round(payback['annual_kwh'])):,} kWh/yr`")
+                st.markdown(f"**Gross Annual Revenue:** `${int(round(payback['annual_revenue'])):,}/yr`")
+                st.markdown(
+                    f"**Annual Utility & O&M Costs:** `${int(round(payback['annual_operating_cost'])):,}/yr` "
+                    f"(`Energy ${int(round(payback['annual_energy_cost'])):,}` + `O&M ${int(round(payback['annual_om_cost'])):,}`)"
+                )
+                st.markdown(f"**Annual Net Operating Income (NOI):** **`${int(round(payback['annual_noi'])):,}/yr`**")
+                st.markdown(f"**Simple Payback Period:** **`{payback_str}`**")
+                st.markdown(f"**5-Year Cumulative ROI:** **`{roi_5yr_str}`**")
+
+                if not payback["is_viable"]:
+                    if retail_price <= utility_cost:
+                        st.warning(
+                            f"⚠️ **Not viable:** Retail charging price (`${retail_price:.2f}/kWh`) is at or below "
+                            f"blended utility energy cost (`${utility_cost:.2f}/kWh`), producing an annual NOI of "
+                            f"`${int(round(payback['annual_noi'])):,}/yr`."
+                        )
+                    else:
+                        st.warning(
+                            f"⚠️ **Not viable:** Annual NOI is `${int(round(payback['annual_noi'])):,}/yr` "
+                            "(gross charging margin does not cover annual O&M expenses)."
+                        )
+
+                cap_aadt = int(_safe_float(selected_site.get("aadt_index"), DEFAULT_FALLBACK_AADT))
+                cap_trk = _safe_float(selected_site.get("trk_pct"), DEFAULT_FALLBACK_TRK_PCT)
+                cap_mud_units = int(_safe_float(selected_site.get("nearest_mud_units"), 0.0))
+                cap_mud_dist = _safe_float(selected_site.get("mud_dist_miles"), DEFAULT_FALLBACK_MUD_DIST_MILES)
+                cap_gap = _safe_float(selected_site.get("dist_miles"), DEFAULT_FALLBACK_CHARGER_DIST_MILES)
+                st.caption(
+                    f"Assumptions: {int(ports)} × {kw_val}kW ports at {util_pct:.1f}% utilization "
+                    f"(heuristic baseline {default_util:.1f}% from traffic={cap_aadt:,}, "
+                    f"truck={cap_trk:.1f}%, multifamily={cap_mud_units:,} units @ {cap_mud_dist:.2f} mi, "
+                    f"charger gap={cap_gap:.2f} mi). "
+                    "Editable heuristic estimate (not an empirically calibrated forecast); "
+                    "excludes DCF discounting and peak demand charges."
+                )
+
                 roi_live_region.announce(
-                    f"CAPEX estimate updated for {selected_site.get('site_title', 'Unknown Site')} "
-                    f"({ports} ports at {power}): Gross CAPEX ${int(breakdown.gross_capex):,}, "
+                    f"CAPEX and payback estimate updated for {selected_site.get('site_title', 'Unknown Site')} "
+                    f"({ports} ports at {power}, {util_pct:.1f}% utilization): Gross CAPEX ${int(breakdown.gross_capex):,}, "
                     f"Section 30C credit ${int(breakdown.tax_credit):,}, "
-                    f"Net CAPEX ${int(breakdown.net_capex):,}."
+                    f"Net CAPEX ${int(breakdown.net_capex):,}, "
+                    f"annual NOI ${int(round(payback['annual_noi'])):,}, simple payback {payback_str}, "
+                    f"5-year ROI {roi_5yr_str}."
                 )
             else:
                 st.markdown(

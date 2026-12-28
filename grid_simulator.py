@@ -19,11 +19,13 @@ from a11y_helpers import (
     render_accessible_table,
     render_heading,
     render_viz_summary,
+)
 from a11y_controls import (
     render_map_navigation_controls,
     render_synced_selectbox,
     sync_selection_from_map,
 )
+from ui_theme import get_pydeck_tooltip_style, inject_accessible_theme
 
 warnings.filterwarnings('ignore')
 
@@ -32,14 +34,7 @@ warnings.filterwarnings('ignore')
 # ---------------------------------------------------------
 st.set_page_config(layout="wide", page_title="EV Grid Command Terminal")
 
-st.markdown("""
-<style>
-    .stApp { background-color: #0d1117; color: #c9d1d9; }
-    div[data-testid="stMetricValue"] { font-family: 'Consolas', monospace; font-size: 28px; color: #00ff88; text-shadow: 0 0 8px rgba(0,255,136,0.3); }
-    div[data-testid="stMetricLabel"] { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: #8b949e; }
-    hr { border-color: #30363d; margin: 8px 0; }
-</style>
-""", unsafe_allow_html=True)
+inject_accessible_theme()
 inject_a11y_styles(theme="dark")
 
 st.title("⚡ EV Grid Command & Empirical Analytics Terminal (DLC Footprint)")
@@ -527,7 +522,7 @@ view_state = pdk.ViewState(
 
 tooltip = {
     "html": "<b>{site_title}</b><br/><i>Click or use the Site Selector below to load Empirical Site Dossier</i>",
-    "style": {"color": "white", "backgroundColor": "#0d1117", "border": "1px solid #30363d", "fontFamily": "Consolas, monospace", "fontSize": "12px"}
+    "style": get_pydeck_tooltip_style(),
 }
 
 r = pdk.Deck(
@@ -644,37 +639,6 @@ with tab_chargers:
     )
 
 # ---------------------------------------------------------
-# Dynamic Bottom Drawer: Empirical Site Dossier & ROI Engine
-# ---------------------------------------------------------
-st.markdown("---")
-render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, emoji="📋")
-
-site_lookup = {}
-selector_options = [""]
-selector_labels = {"": "Select a site from the list or click a marker on the map..."}
-
-if not candidate_df.empty:
-    for idx, row in candidate_df.iterrows():
-        key = f"candidate::{idx}"
-        site_lookup[key] = ("candidate", row.to_dict())
-        selector_options.append(key)
-        selector_labels[key] = (
-            f"Candidate: {row['site_title']} — {row['status']} "
-            f"(DCFC: {row['dist_miles']} mi, Stress: {row['real_grid_stress']})"
-        )
-
-if not chargers_df.empty:
-    for idx, row in chargers_df.iterrows():
-        key = f"charger::{idx}"
-        site_lookup[key] = ("charger", row.to_dict())
-        selector_options.append(key)
-        selector_labels[key] = (
-            f"Active DCFC: {row['site_title']} ({row.get('ev_network', 'Unknown Network')})"
-        )
-
-map_clicked_site = None
-map_clicked_type = None
-map_selection_sig = None
 # Synchronized Keyboard & Pointer Site Catalog
 # ---------------------------------------------------------
 st.markdown("---")
@@ -730,43 +694,6 @@ map_selected_id = None
 if map_selection and getattr(map_selection, "selection", None):
     sel_objects = map_selection.selection.get("objects", {})
     if sel_objects.get("candidate_sites"):
-        map_clicked_site = sel_objects["candidate_sites"][0]
-        map_clicked_type = "candidate"
-        map_selection_sig = (
-            "candidate",
-            map_clicked_site.get("site_title"),
-            map_clicked_site.get("source_lat"),
-            map_clicked_site.get("source_lon"),
-        )
-    elif sel_objects.get("charger_core"):
-        map_clicked_site = sel_objects["charger_core"][0]
-        map_clicked_type = "charger"
-        map_selection_sig = (
-            "charger",
-            map_clicked_site.get("site_title"),
-            map_clicked_site.get("lat"),
-            map_clicked_site.get("lon"),
-        )
-
-if map_selection_sig and st.session_state.get("ev_last_map_sig") != map_selection_sig:
-    st.session_state["ev_last_map_sig"] = map_selection_sig
-    matched_key = ""
-    for key, (stype, sdata) in site_lookup.items():
-        if stype == map_clicked_type and sdata.get("site_title") == map_clicked_site.get("site_title"):
-            matched_key = key
-            break
-    if matched_key:
-        st.session_state["ev_keyboard_site_selector"] = matched_key
-
-if st.session_state.get("ev_keyboard_site_selector") not in selector_options:
-    st.session_state["ev_keyboard_site_selector"] = ""
-
-chosen_key = st.selectbox(
-    "Inspect Site (Keyboard & Screen Reader Selector)",
-    options=selector_options,
-    format_func=lambda k: selector_labels.get(k, k),
-    key="ev_keyboard_site_selector",
-    help="Use keyboard arrows and Enter to inspect any candidate site or active DCFC hub without pointer hover or map clicking.",
         map_raw_site = sel_objects["candidate_sites"][0]
         map_raw_type = "candidate"
         map_selected_id = _match_clicked_site_id(map_raw_site, "candidate")
@@ -787,7 +714,7 @@ active_site_id = sync_selection_from_map(
 # Dynamic Bottom Drawer: Empirical Site Dossier & ROI Engine
 # ---------------------------------------------------------
 st.markdown("---")
-st.subheader("📋 Empirical Site Due Diligence Dossier & ROI Engine")
+render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, emoji="📋")
 
 chosen_site_id = render_synced_selectbox(
     label="⌨️ Site Selector (Search Candidate Gas Stations & Active Charger Hubs)",
@@ -805,11 +732,6 @@ chosen_site_id = render_synced_selectbox(
 selected_site = None
 site_type = None
 
-if chosen_key and chosen_key in site_lookup:
-    site_type, selected_site = site_lookup[chosen_key]
-elif map_clicked_site:
-    selected_site = map_clicked_site
-    site_type = map_clicked_type
 effective_site_id = chosen_site_id or active_site_id
 if effective_site_id and effective_site_id in site_catalog:
     site_type, selected_site = site_catalog[effective_site_id]

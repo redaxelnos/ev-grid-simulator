@@ -1,0 +1,82 @@
+{
+  "repository": "redaxelnos/ev-grid-simulator",
+  "generated_at": "2026-12-28T16:50:11.090132+00:00",
+  "datasets_validated": 5,
+  "datasets": [
+    {
+      "source": "nrel_afdc_dcfc_chargers",
+      "file": "chargers.parquet",
+      "record_count": 5,
+      "columns": [
+        "station_name",
+        "ev_network",
+        "ev_dc_fast_num",
+        "geometry"
+      ],
+      "file_size_bytes": 9370,
+      "refreshed_at": "2026-12-28T16:50:10.955843+00:00",
+      "status": "ok",
+      "upstream_refreshed": false
+    },
+    {
+      "source": "census_tiger_dlc_counties",
+      "file": "county_boundaries.parquet",
+      "record_count": 2,
+      "columns": [
+        "geometry"
+      ],
+      "file_size_bytes": 38211,
+      "refreshed_at": "2026-12-28T16:50:11.002344+00:00",
+      "status": "ok"
+    },
+    {
+      "source": "hud_multifamily_muds",
+      "file": "dlc_hud_muds.parquet",
+      "record_count": 85,
+      "columns": [
+        "PROPERTY_NAME_TEXT",
+        "TOTAL_UNIT_COUNT",
+        "TOTAL_ASSISTED_UNIT_COUNT",
+        "STD_ADDR",
+        "STD_CITY",
+        "STD_ZIP5",
+        "CURCNTY_NM",
+        "LAT",
+        "LON",
+        "PROGRAM_TYPE1",
+        "PRIMARY_FINANCING_TYPE"
+      ],
+      "file_size_bytes": 13927,
+      "refreshed_at": "2026-12-28T16:50:11.019754+00:00",
+      "status": "ok"
+    },
+    {
+      "source": "penndot_aadt_traffic",
+      "file": "dlc_traffic.parquet",
+      "record_count": 3682,
+      "columns": [
+        "ST_RT_NO",
+        "CUR_AADT",
+        "TRK_PCT",
+        "SEG_LNGTH_FEET",
+        "CTY_CODE",
+        "__index_level_0__"
+      ],
+      "file_size_bytes": 72297,
+      "refreshed_at": "2026-12-28T16:50:11.039377+00:00",
+      "status": "ok"
+    },
+    {
+      "source": "osm_candidate_gas_stations",
+      "file": "gas_stations.parquet",
+      "record_count": 67,
+      "columns": [
+        "name",
+        "geometry"
+      ],
+      "file_size_bytes": 10670,
+      "refreshed_at": "2026-12-28T16:50:11.090022+00:00",
+      "status": "ok"
+    }
+  ]
+}

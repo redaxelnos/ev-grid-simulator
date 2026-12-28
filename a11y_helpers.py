@@ -237,33 +237,6 @@ def mount_live_region(
     )
 
 
-import math
-from typing import Any, Callable, Mapping, Sequence
-
-import pandas as pd
-import streamlit as st
-
-
-def decorative_icon(emoji: str) -> str:
-    """Wrap a decorative emoji so assistive technologies ignore it (WCAG 1.1.1 Situation F)."""
-    return f'<span aria-hidden="true">{html.escape(emoji)}</span>'
-
-
-def render_heading(
-    text: str,
-    level: int = 2,
-    emoji: str | None = None,
-    sidebar: bool = False,
-) -> None:
-    """Render a semantic HTML heading with an optional aria-hidden decorative emoji."""
-    clamped_level = max(1, min(6, int(level)))
-    escaped_text = html.escape(text)
-    prefix = f"{decorative_icon(emoji)} " if emoji else ""
-    markup = f'<h{clamped_level} class="a11y-heading a11y-h{clamped_level}">{prefix}{escaped_text}</h{clamped_level}>'
-    target = st.sidebar if sidebar else st
-    target.markdown(markup, unsafe_allow_html=True)
-
-
 def get_a11y_css(theme: str = "dark") -> str:
     """Return CSS for semantic headings, sr-only live regions, visualization summaries, and companion tables."""
     if theme == "light":

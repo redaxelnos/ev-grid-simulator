@@ -1,7 +1,7 @@
 """Tests for keyboard-accessible site selection and single-pointer map controls."""
 
-from pathlib import Path
 import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -98,7 +98,11 @@ def test_sync_selection_from_map_avoids_overwriting_newer_keyboard_selection():
 
 
 def test_focus_map_on_updates_center_and_enforces_min_zoom():
-    fake_state = {"ev_grid_map_view_lat": 40.0, "ev_grid_map_view_lon": -80.0, "ev_grid_map_view_zoom": 9.8}
+    fake_state = {
+        "ev_grid_map_view_lat": 40.0,
+        "ev_grid_map_view_lon": -80.0,
+        "ev_grid_map_view_zoom": 9.8,
+    }
     with patch.object(a11y_controls.st, "session_state", fake_state):
         a11y_controls.focus_map_on("ev_grid_map_view", 40.45, -79.95, min_zoom=12.5)
     assert fake_state["ev_grid_map_view_lat"] == pytest.approx(40.45)

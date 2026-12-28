@@ -103,6 +103,45 @@ def test_missing_all_optional_sources_renders_unavailable_in_kpis_and_dossier(
         assert stress_metric.value == "Unavailable"
 
 
+def test_j40_filter_empty_state_shows_guided_banner_and_clear_button(monkeypatch, tmp_path: Path):
+    for fname in [
+        "county_boundaries.parquet",
+        "gas_stations.parquet",
+        "chargers.parquet",
+        "dlc_traffic.parquet",
+        "dlc_hud_muds.parquet",
+    ]:
+        shutil.copy(REPO_ROOT / fname, tmp_path / fname)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NREL_API_KEY", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    # Without dlc_census_tracts.parquet, all sites have is_j40_dac = False -> j40_filter yields 0 sites
+    with patch("requests.Session.get", side_effect=requests.exceptions.ConnectionError("offline")):
+        at = AppTest.from_file(APP_PATH, default_timeout=30)
+        at.run()
+        assert not at.exception
+        initial_count = int(at.metric[0].value.replace(",", ""))
+        assert initial_count > 0
+
+        j40_cb = next(cb for cb in at.sidebar.checkbox if cb.key == "j40_filter")
+        j40_cb.set_value(True).run()
+        assert not at.exception
+
+        assert at.metric[0].value == "0"
+        assert any(
+            "No Candidate Sites Match the Justice40 DAC Filter" in w.value for w in at.warning
+        )
+        clear_btns = [b for b in at.button if b.key == "clear_j40_filter_btn"]
+        assert clear_btns
+
+        clear_btns[0].click().run()
+        assert not at.exception
+        assert next(cb for cb in at.sidebar.checkbox if cb.key == "j40_filter").value is False
+        assert int(at.metric[0].value.replace(",", "")) == initial_count
+
+
 def test_fatal_parquet_failure_renders_retry_button_that_clears_cache(monkeypatch):
     monkeypatch.chdir(REPO_ROOT)
 

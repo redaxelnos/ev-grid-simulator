@@ -29,6 +29,7 @@ from a11y_helpers import (
     render_viz_summary,
 )
 from data_loader import (
+    TRANSMISSION_SOURCE_NAME,
     DataEnvelope,
     DataStatus,
     compute_site_metrics,
@@ -38,6 +39,13 @@ from data_loader import (
     load_traffic,
 )
 from grid_domain import build_map_legend_html
+from shortlist_utils import (
+    DEFAULT_WEIGHTS,
+    SHORTLIST_DISPLAY_COLUMNS,
+    compute_suitability_scores,
+    export_shortlist_csv,
+    export_shortlist_geojson,
+)
 from tract_eligibility import (
     DEFAULT_VINTAGE,
     calculate_section_30c_credit,
@@ -68,14 +76,19 @@ MIN_UTILIZATION_PCT = 5.0
 MAX_UTILIZATION_PCT = 35.0
 HOURS_PER_YEAR = 8760.0
 DEFAULT_LOCAL_UTILITY_RATE_KWH = 0.15
+DEFAULT_FALLBACK_AADT = 5500
+DEFAULT_FALLBACK_TRK_PCT = 6.0
+DEFAULT_FALLBACK_MUD_DIST_MILES = 2.0
+DEFAULT_FALLBACK_CHARGER_DIST_MILES = 5.0
 DEFAULT_RETAIL_PRICE_KWH = 0.45
+DEFAULT_LOCAL_UTILITY_RATE_KWH = 0.15
 DEFAULT_MONTHLY_OM_PER_PORT = 250.0
+HOURS_PER_YEAR = 8760.0
+MIN_UTILIZATION_PCT = 5.0
+MAX_UTILIZATION_PCT = 35.0
 
 
 def _safe_float(value, default: float) -> float:
-    """Convert value to finite float, returning default for None/NaN/unparseable values."""
-    if value is None:
-        return float(default)
     try:
         parsed = float(value)
     except (TypeError, ValueError):
@@ -93,6 +106,12 @@ def estimate_local_utilization(
     dist_miles=DEFAULT_FALLBACK_CHARGER_DIST_MILES,
 ) -> float:
     """Deterministic heuristic estimator mapping local traffic, HUD MUD density, and charger gap to 5%-35% utilization."""
+    """
+    Deterministic heuristic estimator mapping local PennDOT traffic, HUD Multi-Unit Dwelling density,
+    and charger gap signals to a bounded baseline port utilization percentage (5%-35%).
+
+    Returns an editable planning estimate rather than an empirically calibrated forecast.
+    """
     aadt = max(0.0, _safe_float(aadt_index, DEFAULT_FALLBACK_AADT))
     trk = max(0.0, _safe_float(trk_pct, DEFAULT_FALLBACK_TRK_PCT))
     mud_units = max(0.0, _safe_float(nearest_mud_units, 0.0))
@@ -193,6 +212,8 @@ def _get_secret(key: str, default: str | None = None) -> str | None:
                 return str(val).strip()
     except (FileNotFoundError, KeyError, RuntimeError, AttributeError):
         logger.debug("Streamlit secret lookup for %s unavailable; falling back to env", key)
+    except (KeyError, RuntimeError, AttributeError, FileNotFoundError) as exc:
+        logger.debug("Streamlit secret lookup skipped for %s: %s", key, exc)
     env_val = os.environ.get(key)
     if env_val is not None and env_val.strip():
         return env_val.strip()
@@ -381,6 +402,7 @@ def _default_unavailable_status(source_name: str) -> dict:
 
 def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.DataFrame]]:
     """Query the transmission line database and wrap result in a typed DataEnvelope."""
+    """Query the transmission database for transmission lines and wrap result in a typed DataEnvelope."""
     empty_gdf = gpd.GeoDataFrame(columns=["voltage", "geometry"], crs="EPSG:4326")
     empty_df = pd.DataFrame()
     redacted_msg = (
@@ -398,6 +420,7 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
             mode="unavailable",
             label="Unavailable",
             source_name="Transmission Line Database",
+            source_name=TRANSMISSION_SOURCE_NAME,
             refreshed_at=None,
             row_count=0,
             warning=redacted_msg,
@@ -486,6 +509,8 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
                 mode="live",
                 label="Transmission Live",
                 source_name="Transmission Line Database",
+                label="Live Transmission Grid",
+                source_name=TRANSMISSION_SOURCE_NAME,
                 refreshed_at=None,
                 row_count=len(transmission_gdf),
                 warning=None,
@@ -495,6 +520,7 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
             "Transmission database returned zero transmission lines; "
             "transmission stress metrics are Unavailable."
         )
+        empty_msg = "Transmission grid database returned zero transmission lines; transmission stress metrics are Unavailable."
         return DataEnvelope(
             status=DataStatus.UNAVAILABLE,
             data=(empty_gdf, empty_df),
@@ -503,6 +529,7 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
             mode="unavailable",
             label="Unavailable",
             source_name="Transmission Line Database",
+            source_name=TRANSMISSION_SOURCE_NAME,
             refreshed_at=None,
             row_count=0,
             warning=empty_msg,
@@ -517,6 +544,7 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
             mode="unavailable",
             label="Unavailable",
             source_name="Transmission Line Database",
+            source_name=TRANSMISSION_SOURCE_NAME,
             refreshed_at=None,
             row_count=0,
             warning=redacted_msg,
@@ -531,8 +559,9 @@ def load_data():
         "warnings": [],
         "chargers": _default_unavailable_status("NREL AFDC DCFC Network"),
         "transmission": _default_unavailable_status("Transmission Line Database"),
+        "transmission": _default_unavailable_status(TRANSMISSION_SOURCE_NAME),
         "traffic": _default_unavailable_status("PennDOT Roadway Traffic Volumes"),
-        "hud_muds": _default_unavailable_status("HUD Multifamily Assisted Properties"),
+        "hud_muds": _default_unavailable_status("HUD Multi-Unit Dwelling Properties"),
     }
     if manifest.get("warning"):
         provenance["warnings"].append(manifest["warning"])
@@ -575,7 +604,7 @@ def load_data():
         nlr_params=nlr_params,
         nlr_headers={"X-Api-Key": api_key} if api_key else None,
     )
-    provenance["chargers"] = _enrich_status(chargers_status)
+    provenance["chargers"] = chargers_status
     if chargers_status.get("warning"):
         provenance["warnings"].append(chargers_status["warning"])
 
@@ -584,17 +613,22 @@ def load_data():
     transmission_gdf, trans_df = trans_envelope.data
     trans_status = trans_envelope.to_status_dict()
     provenance["transmission"] = _enrich_status(trans_status)
+    # 2. Query Transmission Database for Real Transmission Lines
+    trans_envelope = _load_transmission_envelope()
+    transmission_gdf, trans_df = trans_envelope.data
+    trans_status = trans_envelope.to_status_dict()
+    provenance["transmission"] = trans_status
     if trans_status.get("warning"):
         provenance["warnings"].append(trans_status["warning"])
 
     # 3. Load PennDOT Traffic & HUD MUD Datasets with Explicit Status Envelopes
     traffic_gdf, traffic_status = load_traffic("dlc_traffic.parquet", manifest=manifest)
-    provenance["traffic"] = _enrich_status(traffic_status)
+    provenance["traffic"] = traffic_status
     if traffic_status.get("warning"):
         provenance["warnings"].append(traffic_status["warning"])
 
     mud_gdf, mud_status = load_hud_muds("dlc_hud_muds.parquet", manifest=manifest)
-    provenance["hud_muds"] = _enrich_status(mud_status)
+    provenance["hud_muds"] = mud_status
     if mud_status.get("warning"):
         provenance["warnings"].append(mud_status["warning"])
 
@@ -615,6 +649,10 @@ def load_data():
     provenance["tract_meta"] = tract_meta
 
     return candidate_df, chargers_final_df, trans_df, provenance
+
+
+def _clear_j40_filter():
+    st.session_state["j40_filter"] = False
 
 
 def _retry_data_load():
@@ -652,6 +690,74 @@ visual_mode = st.sidebar.radio(
 
 st.sidebar.markdown("---")
 with st.sidebar.expander("Methodology & Critical Context", expanded=False):
+render_heading("Equity & Policy Filters", level=2, emoji="⚖️", sidebar=True)
+j40_filter = st.sidebar.checkbox(
+    "Isolate Justice40 DAC Sites",
+    value=False,
+    key="j40_filter",
+    help="Filter the map to candidate sites located within Disadvantaged Communities.",
+)
+
+st.sidebar.markdown("---")
+render_heading("Suitability Ranking Weights", level=2, emoji="🏆", sidebar=True)
+w_ev_desert = st.sidebar.slider(
+    "EV Desert Distance Weight",
+    min_value=0,
+    max_value=100,
+    value=int(DEFAULT_WEIGHTS["ev_desert"]),
+    step=5,
+    help="Prioritize candidate sites farther from existing DC fast-charging hubs (dist_miles).",
+)
+w_grid_proximity = st.sidebar.slider(
+    "Grid Proximity & Low Stress Weight",
+    min_value=0,
+    max_value=100,
+    value=int(DEFAULT_WEIGHTS["grid_proximity"]),
+    step=5,
+    help="Prioritize candidate sites closer to transmission lines (trans_dist_miles) with lower composite grid stress (real_grid_stress).",
+)
+w_justice40 = st.sidebar.slider(
+    "Justice40 DAC Equity Weight",
+    min_value=0,
+    max_value=100,
+    value=int(DEFAULT_WEIGHTS["justice40"]),
+    step=5,
+    help="Prioritize candidate sites located in Justice40 Disadvantaged Communities (is_j40_dac).",
+)
+w_traffic_aadt = st.sidebar.slider(
+    "Traffic Demand Weight (Average Annual Daily Traffic)",
+    min_value=0,
+    max_value=100,
+    value=int(DEFAULT_WEIGHTS["traffic_aadt"]),
+    step=5,
+    help="Prioritize candidate sites on higher-volume PennDOT corridors (aadt_index).",
+)
+w_mud_density = st.sidebar.slider(
+    "HUD Multi-Unit Dwelling Density Weight",
+    min_value=0,
+    max_value=100,
+    value=int(DEFAULT_WEIGHTS["mud_density"]),
+    step=5,
+    help="Prioritize candidate sites serving larger nearby Multi-Unit Dwellings (nearest_mud_units).",
+)
+w_feeder_headroom = st.sidebar.slider(
+    "Feeder Thermal Headroom Weight",
+    min_value=0,
+    max_value=100,
+    value=int(DEFAULT_WEIGHTS["feeder_headroom"]),
+    step=5,
+    help="Prioritize candidate sites with higher available feeder hosting capacity (feeder_headroom_pct).",
+)
+shortlist_weights = {
+    "ev_desert": float(w_ev_desert),
+    "grid_proximity": float(w_grid_proximity),
+    "justice40": float(w_justice40),
+    "traffic_aadt": float(w_traffic_aadt),
+    "mud_density": float(w_mud_density),
+    "feeder_headroom": float(w_feeder_headroom),
+}
+
+with st.sidebar.expander("Methodology & Critical Context", expanded=True):
     render_heading(
         "Map Features: Candidate Gas Stations & Active DCFC Hubs", level=3, visual_level="compact"
     )
@@ -666,6 +772,7 @@ with st.sidebar.expander("Methodology & Critical Context", expanded=False):
     render_semantic_list(
         [
             "In urban topologies like Allegheny County, a 2-mile spatial gap is a structural barrier. For the 30%+ of residents in Multi-Unit Dwellings (MUDs) who cannot charge at home, driving over 2 miles is infeasible.",
+            "In urban topologies like Allegheny County, a 2-mile spatial gap is a structural barrier. For the 30%+ of residents in multi-unit dwellings (MUDs) who cannot charge at home, driving over 2 miles is infeasible.",
         ]
     )
 
@@ -691,6 +798,25 @@ with st.sidebar.expander("Methodology & Critical Context", expanded=False):
             "**Multi-Unit Dwelling Density (HUD):** Links apartment unit counts to evaluate multi-family charging demand; renders *Unavailable* if missing.",
             "**NREL/NLR DCFC Network:** Queries live PA DCFC hubs with automatic fallback to the bundled offline snapshot when unreachable.",
             "**Transmission Line Telemetry:** Calculates physical distances to high-voltage transmission lines; marks transmission stress incomplete when offline.",
+    render_heading(
+        "Justice40 & IRS Section 30C Tract Verification", level=3, visual_level="compact"
+    )
+    render_semantic_list(
+        [
+            "**Justice40 Disadvantaged Communities (CEJST v1.0, Nov 2022):** Candidate sites are spatially joined via GeoPandas point-in-polygon against official 2020 Census Tracts mapped to CEJST v1.0 designations (`is_j40_dac`).",
+            "**IRS Section 30C Eligible Tracts (IRS Notice 2024-20 / ANL 30C Portal, 2020 Tracts):** Evaluated independently (`is_30c_eligible`) for Low-Income Community (NMTC) or Non-Urban tract criteria.",
+            "**No Synthetic Fallbacks:** If tract boundaries are missing or a site falls outside verified coverage, eligibility is marked *Unverified* and Section 30C credit estimates are forced to `$0`.",
+        ]
+    )
+
+    render_heading("Empirical Data Integration & Live Provenance", level=3, visual_level="compact")
+    render_semantic_list(
+        [
+            "**Roadway Traffic Volumes (PennDOT):** Spatially joins verified Average Annual Daily Traffic volume and commercial truck percentages across Allegheny and Beaver counties; renders *Unavailable* if missing.",
+            "**Multi-Unit Dwelling Density (HUD):** Links local apartment and multifamily property unit counts to evaluate home-charging demand; renders *Unavailable* if missing.",
+            "**NREL/NLR DCFC Network (`chargers.parquet` fallback):** Queries live PA DCFC hubs with automatic fallback to the bundled offline snapshot when unreachable.",
+            "**High-Voltage Transmission Grid:** Calculates physical distances to high-voltage transmission lines; marks transmission stress incomplete when offline.",
+            "**Section 30C Planning Estimates:** Credit calculations are planning estimates based on published IRS census-tract guidance (`IRS Notice 2024-20`) and do **not** constitute formal tax or legal advice.",
         ]
     )
     provenance_sidebar_placeholder = st.empty()
@@ -698,6 +824,7 @@ with st.sidebar.expander("Methodology & Critical Context", expanded=False):
 st.sidebar.markdown("---")
 render_heading("Spatial Parameters", level=2, emoji="📐", sidebar=True)
 show_arcs = st.sidebar.checkbox("Render Charger Distance Connections", value=True)
+show_arcs = st.sidebar.checkbox("Show Nearest-Charger Connection Arcs", value=True)
 camera_pitch = st.sidebar.slider("Camera Pitch", min_value=30, max_value=60, value=52, step=1)
 camera_bearing = st.sidebar.slider(
     "Camera Rotation", min_value=-180, max_value=180, value=-22, step=2
@@ -728,6 +855,10 @@ chargers_prov = provenance.get("chargers", _default_unavailable_status("NREL AFD
 trans_prov = provenance.get(
     "transmission", _default_unavailable_status("Transmission Line Database")
 )
+    "hud_muds", _default_unavailable_status("HUD Multi-Unit Dwelling Properties")
+)
+chargers_prov = provenance.get("chargers", _default_unavailable_status("NREL AFDC DCFC Network"))
+trans_prov = provenance.get("transmission", _default_unavailable_status(TRANSMISSION_SOURCE_NAME))
 manifest_meta = provenance.get("manifest", {})
 
 traffic_unavailable = _is_source_unavailable(traffic_prov)
@@ -745,7 +876,7 @@ with provenance_sidebar_placeholder.container():
     else:
         st.caption("Manifest: `data_manifest.json` unavailable (runtime status only)")
     st.markdown(f"* **PennDOT Traffic:** {_format_provenance_badge(traffic_prov)}")
-    st.markdown(f"* **HUD MUDs:** {_format_provenance_badge(hud_prov)}")
+    st.markdown(f"* **HUD Multi-Unit Dwellings:** {_format_provenance_badge(hud_prov)}")
     st.markdown(f"* **DCFC Chargers:** {_format_provenance_badge(chargers_prov)}")
     st.markdown(f"* **Transmission:** {_format_provenance_badge(trans_prov)}")
 
@@ -757,6 +888,12 @@ if chargers_prov.get("source") == "bundled_fallback":
 
 for warn_msg in provenance.get("warnings", []):
     st.sidebar.warning(f"⚠️ {warn_msg}")
+if provenance.get("warnings"):
+    for warn_msg in provenance.get("warnings", []):
+        st.sidebar.warning(f"⚠️ {warn_msg}")
+    st.sidebar.caption(
+        "Setup hint: Configure optional API and transmission database credentials locally (see README.md) to enable live telemetry."
+    )
 
 unavailable_sources = [
     name
@@ -765,6 +902,7 @@ unavailable_sources = [
         ("HUD MUDs", hud_unavailable),
         ("NREL/DCFC Chargers", chargers_unavailable),
         ("Transmission Lines", trans_unavailable),
+        (TRANSMISSION_SOURCE_NAME, trans_unavailable),
     ]
     if is_unavail
 ]
@@ -777,6 +915,20 @@ if unavailable_sources and not provenance.get("fatal_error"):
     st.sidebar.button(
         "🔄 Retry Data Load", on_click=_retry_data_load, key="retry_sidebar_data_load"
     )
+
+j40_emptied = False
+if j40_filter and not candidate_df.empty:
+    candidate_df = candidate_df[candidate_df["is_j40_dac"] == True].copy()  # noqa: E712
+    if candidate_df.empty:
+        j40_emptied = True
+
+if j40_emptied:
+    st.warning(
+        "⚖️ **No Candidate Sites Match the Justice40 DAC Filter:** "
+        "Zero candidate conversion sites qualify under the active Justice40 DAC filter. "
+        "Clear the filter to restore all candidate sites."
+    )
+    st.button("Clear Justice40 Filter", on_click=_clear_j40_filter, key="clear_j40_filter_btn")
 
 # ---------------------------------------------------------
 # Dynamic Mode Physics & Layer Preparation
@@ -792,6 +944,7 @@ if is_composite_mode:
         st.markdown(
             "Extruding candidate sites based on **Provable Transmission Stress Index** "
             "derived from real transmission line distances."
+            "derived from high-voltage transmission line distances."
         )
     if not candidate_df.empty:
         candidate_df = candidate_df.copy()
@@ -890,6 +1043,8 @@ else:
 if not candidate_df.empty:
     candidate_df["arc_target_color"] = [[86, 227, 159, 210]] * len(candidate_df)
 
+ranked_candidate_df = compute_suitability_scores(candidate_df, shortlist_weights)
+
 if not chargers_df.empty:
     chargers_df = chargers_df.copy()
     chargers_df["color_core"] = chargers_df.apply(lambda _: [86, 227, 159, 255], axis=1)
@@ -908,6 +1063,10 @@ irs_30c_eligible_count = (
     int(candidate_df["is_30c_eligible"].fillna(False).astype(bool).sum())
     if not candidate_df.empty
     else 0
+    int((candidate_df["is_j40_dac"] == True).sum()) if not candidate_df.empty else 0  # noqa: E712
+)
+irs_30c_eligible_count = (
+    int((candidate_df["is_30c_eligible"] == True).sum()) if not candidate_df.empty else 0  # noqa: E712
 )
 valid_aadt = (
     candidate_df["aadt_index"].dropna()
@@ -931,6 +1090,7 @@ col4.metric("IRS 30C Eligible Sites", f"{irs_30c_eligible_count:,}")
 if traffic_unavailable or avg_aadt_val is None:
     col5.metric(
         "Avg PennDOT Average Annual Daily Traffic",
+        "Avg PennDOT Average Annual Daily Traffic (AADT)",
         "Unavailable",
         delta="Traffic data unavailable",
         delta_color="off",
@@ -1098,11 +1258,93 @@ r = pdk.Deck(
     layers=layers,
     initial_view_state=view_state,
     tooltip=tooltip,
+
+map_lat, map_lon, map_zoom = render_map_navigation_controls(
+    key_prefix="ev_grid_map_view",
+    default_lat=default_lat,
+    default_lon=default_lon,
+    default_zoom=default_zoom,
+    min_zoom=4.0,
+    max_zoom=16.0,
+    zoom_step=1.0,
+    label="3D Telemetry Map Navigation (Keyboard & Single-Pointer)",
+)
+
+view_state = pdk.ViewState(
+    latitude=map_lat,
+    longitude=map_lon,
+    zoom=map_zoom,
+    pitch=camera_pitch,
+    bearing=camera_bearing,
+)
+
+tooltip = {
+    "html": (
+        "<b>{site_title}</b><br/>"
+        "Census Tract GEOID: <code>{tract_geoid}</code><br/>"
+        "Justice40 DAC: <b>{j40_status}</b><br/>"
+        "IRS Section 30C: <b>{section_30c_status}</b><br/>"
+        "Basis: {qualification_basis}<br/>"
+        "Vintage: {dataset_vintage}<br/>"
+        "<i>Click or use the Site Selector below to load Empirical Site Dossier</i>"
+    ),
+    "style": get_pydeck_tooltip_style(),
+}
+
+r = pdk.Deck(
+    map_style="dark",
+    layers=layers,
+    initial_view_state=view_state,
+    tooltip=tooltip,
+)
+
+# Explicit On-Screen Map Legend (Color + Width / Height / Marker Type)
+if is_composite_mode:
+    site_legend_items = [
+        ("#FF6B9E", "Critical Transmission Constraint (Tall column; Make-Ready required)"),
+        ("#F5A623", "Moderate Upgrade Needed (Medium column)"),
+        ("#56B4E9", "Prime Interconnection (Short column)"),
+    ]
+else:
+    site_legend_items = [
+        ("#FF6B9E", "EV Desert (>= 2.0 mi — Tall column)"),
+        ("#F5A623", "Moderate Gap (1.0-2.0 mi — Medium column)"),
+        ("#56B4E9", "Well-Served (< 1.0 mi — Short column)"),
+    ]
+
+site_legend_html = "".join(
+    f"<div style='display:flex;align-items:center;gap:8px;margin:4px 0;'>"
+    f"<span style='display:inline-block;width:14px;height:14px;background:{hex_c};"
+    f"border:1px solid #f0f6fc;border-radius:2px;flex-shrink:0;'></span>"
+    f"<span>{label}</span></div>"
+    for hex_c, label in site_legend_items
 )
 
 # Explicit On-Screen Map Legend (Color + Width / Height / Marker Type)
 st.markdown(
     build_map_legend_html(is_stress_mode=is_composite_mode, show_arcs=show_arcs),
+    f"""
+<div role="region" aria-label="Map Legend" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px 16px;margin-bottom:10px;color:#f0f6fc;font-size:0.8125rem;">
+  <div style="font-weight:700;margin-bottom:8px;letter-spacing:0.4px;">Map Legend — Encodings by Color, Line Width &amp; Marker Type</div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;">
+    <div>
+      <div style="font-weight:600;color:#c9d1d9;margin-bottom:4px;">Transmission Voltage Tiers (Line Width)</div>
+      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:30px;height:7px;background:#FF6B9E;border-radius:2px;flex-shrink:0;"></span><span>&gt;= 500 kV (7 px thick line)</span></div>
+      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:30px;height:4.5px;background:#F5A623;border-radius:2px;flex-shrink:0;"></span><span>230-499 kV (4.5 px medium line)</span></div>
+      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:30px;height:2.5px;background:#56B4E9;border-radius:2px;flex-shrink:0;"></span><span>&lt; 230 kV (2.5 px thin line)</span></div>
+    </div>
+    <div>
+      <div style="font-weight:600;color:#c9d1d9;margin-bottom:4px;">Candidate Gas Station Sites (Column Height)</div>
+      {site_legend_html}
+    </div>
+    <div>
+      <div style="font-weight:600;color:#c9d1d9;margin-bottom:4px;">Active DCFC Hubs &amp; Kinetic Arcs</div>
+      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:16px;height:16px;border:2.5px solid #56E39F;border-radius:50%;position:relative;flex-shrink:0;box-sizing:border-box;"><span style="display:block;width:6px;height:6px;background:#56E39F;border-radius:50%;margin:2.5px auto;"></span></span><span>Active DCFC Anchor Hub (flat core + stroked coverage ring)</span></div>
+      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:30px;height:3px;background:linear-gradient(90deg,#FF6B9E,#56E39F);border-radius:2px;flex-shrink:0;"></span><span>Nearest-Charger Connection Arc (candidate site to nearest active DCFC hub)</span></div>
+    </div>
+  </div>
+</div>
+""",
     unsafe_allow_html=True,
 )
 
@@ -1114,6 +1356,92 @@ map_selection = st.pydeck_chart(
     selection_mode="single-object",
     key="ev_grid_map",
 )
+
+# ---------------------------------------------------------
+# Ranked Candidate Shortlist Table & CSV / GeoJSON Export
+# ---------------------------------------------------------
+st.markdown("---")
+shortlist_header_col, csv_btn_col, geojson_btn_col = st.columns([3, 1, 1])
+with shortlist_header_col:
+    render_heading(
+        f"Ranked Candidate Shortlist ({len(ranked_candidate_df):,} sites)", level=2, emoji="🏆"
+    )
+
+csv_payload = export_shortlist_csv(ranked_candidate_df) if not ranked_candidate_df.empty else b""
+geojson_payload = (
+    export_shortlist_geojson(ranked_candidate_df)
+    if not ranked_candidate_df.empty
+    else b'{"type":"FeatureCollection","features":[]}'
+)
+export_disabled = ranked_candidate_df.empty
+
+with csv_btn_col:
+    st.download_button(
+        label="⬇️ Export Ranked CSV",
+        data=csv_payload,
+        file_name="dlc_ev_candidate_shortlist.csv",
+        mime="text/csv",
+        disabled=export_disabled,
+        use_container_width=True,
+        key="ev_download_csv",
+    )
+
+with geojson_btn_col:
+    st.download_button(
+        label="🗺️ Export GeoJSON",
+        data=geojson_payload,
+        file_name="dlc_ev_candidate_shortlist.geojson",
+        mime="application/geo+json",
+        disabled=export_disabled,
+        use_container_width=True,
+        key="ev_download_geojson",
+    )
+
+table_selection = None
+if ranked_candidate_df.empty:
+    st.warning(
+        "No candidate sites match the active filters. "
+        "Disable the Justice40 DAC filter or adjust criteria to view and export ranked candidates."
+    )
+else:
+    display_cols = [c for c in SHORTLIST_DISPLAY_COLUMNS if c in ranked_candidate_df.columns]
+    table_selection = st.dataframe(
+        ranked_candidate_df[display_cols],
+        width="stretch",
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+        key="ev_shortlist_table",
+        column_config={
+            "rank": st.column_config.NumberColumn("Rank", format="%d"),
+            "site_title": st.column_config.TextColumn("Site Name"),
+            "suitability_score": st.column_config.ProgressColumn(
+                "Suitability Score",
+                min_value=0.0,
+                max_value=100.0,
+                format="%.1f",
+            ),
+            "status": st.column_config.TextColumn("Classification"),
+            "dist_miles": st.column_config.NumberColumn("Nearest DCFC (mi)", format="%.2f"),
+            "trans_dist_miles": st.column_config.NumberColumn(
+                "Transmission Gap (mi)", format="%.2f"
+            ),
+            "real_grid_stress": st.column_config.NumberColumn("Grid Stress", format="%.1f"),
+            "j40_status": st.column_config.TextColumn("Justice40 DAC"),
+            "source_lat": st.column_config.NumberColumn("Latitude", format="%.5f"),
+            "source_lon": st.column_config.NumberColumn("Longitude", format="%.5f"),
+            "aadt_index": st.column_config.NumberColumn("PennDOT AADT", format="%d"),
+            "trk_pct": st.column_config.NumberColumn("Truck Mix (%)", format="%.1f"),
+            "nearest_mud_name": st.column_config.TextColumn("Nearest HUD MUD"),
+            "nearest_mud_units": st.column_config.NumberColumn("MUD Units", format="%d"),
+            "mud_dist_miles": st.column_config.NumberColumn("MUD Gap (mi)", format="%.2f"),
+            "feeder_headroom_pct": st.column_config.NumberColumn(
+                "Feeder Headroom (%)", format="%.1f"
+            ),
+            "tract_geoid": st.column_config.TextColumn("Census Tract"),
+            "section_30c_status": st.column_config.TextColumn("IRS Section 30C"),
+        },
+    )
 
 # ---------------------------------------------------------
 # Accessible Visualization Summary & Companion Data Tables
@@ -1129,6 +1457,9 @@ if not candidate_df.empty:
             )
         else:
             top_highlight = "Transmission stress scores are unavailable because transmission line data is offline."
+            top_highlight = (
+                "Transmission stress scores are unavailable because transmission data is offline."
+            )
     else:
         valid_dist = candidate_df.dropna(subset=["dist_miles"])
         if not valid_dist.empty:
@@ -1253,8 +1584,8 @@ site_catalog = {}
 site_labels = {}
 site_coords = {}
 
-if not candidate_df.empty:
-    for idx, row in candidate_df.reset_index(drop=True).iterrows():
+if not ranked_candidate_df.empty:
+    for idx, row in ranked_candidate_df.reset_index(drop=True).iterrows():
         sid = f"candidate:{idx}"
         rec = row.to_dict()
         lat_val = float(rec.get("source_lat", 0.0))
@@ -1262,6 +1593,8 @@ if not candidate_df.empty:
         site_catalog[sid] = ("candidate", rec)
         site_labels[sid] = (
             f"[Candidate] {rec.get('site_title', 'Candidate Site')} — "
+            f"[Candidate] #{int(rec.get('rank', idx + 1))} ({rec.get('suitability_score', 0.0)}/100) "
+            f"{rec.get('site_title', 'Candidate Site')} — "
             f"{rec.get('status', 'Candidate')} ({lat_val:.4f}, {lon_val:.4f})"
         )
         site_coords[sid] = (lat_val, lon_val)
@@ -1314,10 +1647,20 @@ if map_selection and getattr(map_selection, "selection", None):
         map_raw_type = "charger"
         map_selected_id = _match_clicked_site_id(map_raw_site, "charger")
 
+table_selected_site = None
+table_selected_id = None
+if map_raw_site is None and table_selection and getattr(table_selection, "selection", None):
+    selected_rows = table_selection.selection.get("rows", [])
+    if selected_rows:
+        row_idx = selected_rows[0]
+        if 0 <= row_idx < len(ranked_candidate_df):
+            table_selected_site = ranked_candidate_df.iloc[row_idx].to_dict()
+            table_selected_id = f"candidate:{row_idx}"
+
 active_site_id = sync_selection_from_map(
     state_prefix="ev_site",
     selector_key="ev_site_selector",
-    map_selected_id=map_selected_id,
+    map_selected_id=map_selected_id or table_selected_id,
     valid_ids=site_catalog.keys(),
     allow_none=True,
 )
@@ -1345,11 +1688,16 @@ selected_site = None
 site_type = None
 
 effective_site_id = chosen_site_id or active_site_id
-if effective_site_id and effective_site_id in site_catalog:
-    site_type, selected_site = site_catalog[effective_site_id]
+if map_raw_site is not None and map_selected_id in site_catalog:
+    site_type, selected_site = site_catalog[map_selected_id]
 elif map_raw_site is not None and st.session_state.get("ev_site_source") != "selector":
     selected_site = map_raw_site
     site_type = map_raw_type
+elif table_selected_site is not None:
+    selected_site = table_selected_site
+    site_type = "candidate"
+elif effective_site_id and effective_site_id in site_catalog:
+    site_type, selected_site = site_catalog[effective_site_id]
 
 if selected_site:
     col_a, col_b, col_c = st.columns(3)
@@ -1357,6 +1705,17 @@ if selected_site:
     with col_a:
         render_heading(selected_site.get("site_title", "Unknown Site"), level=3)
         if site_type == "candidate":
+            if "suitability_score" in selected_site and pd.notna(
+                selected_site.get("suitability_score")
+            ):
+                rank_suffix = (
+                    f" (#{int(selected_site['rank'])})"
+                    if pd.notna(selected_site.get("rank"))
+                    else ""
+                )
+                st.markdown(
+                    f"**Suitability Score:** `{float(selected_site['suitability_score']):.1f} / 100`{rank_suffix}"
+                )
             aadt_text, trk_text = format_traffic_display(selected_site, traffic_prov)
             dist_val = selected_site.get("dist_miles")
             if chargers_unavailable or dist_val is None or pd.isna(dist_val):
@@ -1660,6 +2019,127 @@ if selected_site:
                 "Editable heuristic estimate based on local traffic, Multi-Unit Dwelling density, "
                 "and charger gap signals; not an investment forecast."
             )
+
+            # Inline Utilization & 5-Year Payback Estimator
+            st.markdown("---")
+            st.markdown("**📈 Utilization & 5-Year Payback Estimator** *(Editable Heuristic)*")
+
+            site_widget_key = str(effective_site_id or selected_site.get("site_title", "site"))
+            default_util = estimate_local_utilization(
+                aadt_index=selected_site.get("aadt_index", DEFAULT_FALLBACK_AADT),
+                trk_pct=selected_site.get("trk_pct", DEFAULT_FALLBACK_TRK_PCT),
+                nearest_mud_units=selected_site.get("nearest_mud_units", 0),
+                mud_dist_miles=selected_site.get("mud_dist_miles", DEFAULT_FALLBACK_MUD_DIST_MILES),
+                dist_miles=selected_site.get("dist_miles", DEFAULT_FALLBACK_CHARGER_DIST_MILES),
+            )
+
+            util_pct = st.number_input(
+                "Port Utilization (% — Editable Heuristic Estimate)",
+                min_value=1.0,
+                max_value=100.0,
+                value=float(default_util),
+                step=0.5,
+                key=f"ev_util_pct_{site_widget_key}",
+                help=(
+                    f"Pre-filled heuristic baseline ({default_util:.1f}%) derived from PennDOT AADT, "
+                    "truck mix, HUD Multi-Unit Dwelling density, and nearest-charger gap. Adjust to test scenarios."
+                ),
+            )
+            in_col1, in_col2 = st.columns(2)
+            with in_col1:
+                retail_price = st.number_input(
+                    "Retail Price ($/kWh)",
+                    min_value=0.05,
+                    max_value=2.00,
+                    value=float(DEFAULT_RETAIL_PRICE_KWH),
+                    step=0.01,
+                    format="%.2f",
+                    key=f"ev_retail_price_{site_widget_key}",
+                )
+            with in_col2:
+                utility_cost = st.number_input(
+                    "Utility Cost ($/kWh)",
+                    min_value=0.01,
+                    max_value=1.50,
+                    value=float(DEFAULT_LOCAL_UTILITY_RATE_KWH),
+                    step=0.01,
+                    format="%.2f",
+                    key=f"ev_utility_cost_{site_widget_key}",
+                    help="Blended commercial energy rate (default $0.15/kWh for Duquesne Light Company / PJM).",
+                )
+            monthly_om = st.number_input(
+                "Monthly O&M per Port ($/mo)",
+                min_value=0.0,
+                max_value=5000.0,
+                value=float(DEFAULT_MONTHLY_OM_PER_PORT),
+                step=25.0,
+                key=f"ev_monthly_om_{site_widget_key}",
+            )
+
+            payback = calculate_payback_metrics(
+                ports=int(ports),
+                power_kw=float(kw_val),
+                net_capex=float(net_capex),
+                utilization_pct=float(util_pct),
+                retail_price_kwh=float(retail_price),
+                utility_cost_kwh=float(utility_cost),
+                monthly_om_per_port=float(monthly_om),
+            )
+
+            payback_str = (
+                f"{payback['simple_payback_years']:.2f} yrs"
+                if payback["is_viable"] and payback["simple_payback_years"] is not None
+                else "Not viable"
+            )
+            roi_5yr_str = (
+                f"{payback['five_year_roi_pct']:+.1f}%"
+                if payback["five_year_roi_pct"] is not None
+                else "N/A"
+            )
+
+            st.markdown(f"**Annual Energy Dispensed:** `{round(payback['annual_kwh']):,} kWh/yr`")
+            st.markdown(f"**Gross Annual Revenue:** `${round(payback['annual_revenue']):,}/yr`")
+            st.markdown(
+                f"**Annual Utility & O&M Costs:** `${round(payback['annual_operating_cost']):,}/yr` "
+                f"(`Energy ${round(payback['annual_energy_cost']):,}` + `O&M ${round(payback['annual_om_cost']):,}`)"
+            )
+            st.markdown(
+                f"**Annual Net Operating Income (NOI):** **`${round(payback['annual_noi']):,}/yr`**"
+            )
+            st.markdown(f"**Simple Payback Period:** **`{payback_str}`**")
+            st.markdown(f"**5-Year Cumulative ROI:** **`{roi_5yr_str}`**")
+
+            if not payback["is_viable"]:
+                if retail_price <= utility_cost:
+                    st.warning(
+                        f"⚠️ **Not viable:** Retail charging price (`${retail_price:.2f}/kWh`) is at or below "
+                        f"blended utility energy cost (`${utility_cost:.2f}/kWh`), producing an annual NOI of "
+                        f"`${round(payback['annual_noi']):,}/yr`."
+                    )
+                else:
+                    st.warning(
+                        f"⚠️ **Not viable:** Annual NOI is `${round(payback['annual_noi']):,}/yr` "
+                        "(gross charging margin does not cover annual O&M expenses)."
+                    )
+
+            cap_aadt = _safe_float(selected_site.get("aadt_index"), DEFAULT_FALLBACK_AADT)
+            cap_trk = _safe_float(selected_site.get("trk_pct"), DEFAULT_FALLBACK_TRK_PCT)
+            cap_mud_units = _safe_float(selected_site.get("nearest_mud_units"), 0.0)
+            cap_mud_dist = _safe_float(
+                selected_site.get("mud_dist_miles"), DEFAULT_FALLBACK_MUD_DIST_MILES
+            )
+            cap_dist = _safe_float(
+                selected_site.get("dist_miles"), DEFAULT_FALLBACK_CHARGER_DIST_MILES
+            )
+            st.caption(
+                f"Assumptions: {int(ports)} x {kw_val}kW ports at {util_pct:.1f}% utilization "
+                f"(heuristic baseline {default_util:.1f}% from AADT={int(cap_aadt):,}, "
+                f"truck={cap_trk:.1f}%, "
+                f"MUD={int(cap_mud_units):,} units @ {cap_mud_dist:.1f} mi, "
+                f"charger gap={cap_dist:.1f} mi). "
+                "Editable heuristic estimate (not an empirically calibrated forecast); excludes DCF discounting and peak demand charges."
+            )
+
             roi_live_region.announce(
                 f"Section 30C ROI estimate updated for {selected_site.get('site_title', 'Unknown Site')} "
                 f"({ports} ports at {power}): Gross CAPEX ${int(gross_capex):,}, "
@@ -1681,6 +2161,6 @@ else:
     roi_live_region.clear()
     st.info(
         "Select any candidate gas station site or active DCFC hub on the map above, "
-        "or choose a site using the keyboard-accessible **Site Selector**, "
-        "to load its empirical due diligence dossier here."
+        "click a row in the **Ranked Candidate Shortlist**, or choose a site using the "
+        "keyboard-accessible **Site Selector** to load its empirical due diligence dossier here."
     )

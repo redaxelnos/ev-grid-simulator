@@ -238,6 +238,7 @@ def test_legend_and_tooltip_cover_all_required_elements():
         assert "Map Legend" in legend
         assert "500 kV" in legend
         assert "230-499 kV" in legend
+        assert "230\u2013499 kV" in legend
         assert "230 kV" in legend
         assert "Active DC Fast-Charging Hub" in legend
         if stress_mode:

@@ -8,6 +8,7 @@ import pandas as pd
 import psycopg2
 import json
 import os
+import logging
 import warnings
 from shapely.geometry import shape
 from data_loader import (
@@ -38,6 +39,7 @@ from a11y_controls import (
 )
 from ui_theme import get_pydeck_tooltip_style, inject_accessible_theme
 
+logger = logging.getLogger(__name__)
 warnings.filterwarnings('ignore')
 
 
@@ -257,6 +259,11 @@ def load_data():
         county_boundaries = gpd.read_parquet("county_boundaries.parquet")
         if county_boundaries.crs is None:
             county_boundaries = county_boundaries.set_crs("EPSG:4326")
+    except Exception:
+        logger.error("Failed to load county boundaries dataset", exc_info=True)
+        st.error("Unable to load county boundary data. Please try again later.")
+        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+        
     except (OSError, ValueError, RuntimeError) as e:
         provenance["fatal_error"] = f"Error loading county_boundaries.parquet: {e}"
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), provenance
@@ -265,6 +272,9 @@ def load_data():
         gas_stations_gdf = gpd.read_parquet("gas_stations.parquet")
         if gas_stations_gdf.crs is None:
             gas_stations_gdf = gas_stations_gdf.set_crs("EPSG:4326")
+    except Exception:
+        logger.error("Failed to load gas stations dataset", exc_info=True)
+        st.error("Unable to load candidate site data. Please try again later.")
     except (OSError, ValueError, RuntimeError) as e:
         provenance["fatal_error"] = f"Error loading gas_stations.parquet: {e}"
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), provenance
@@ -430,8 +440,9 @@ def load_data():
             
         if trans_geoms:
             transmission_gdf = gpd.GeoDataFrame({'voltage': voltages}, geometry=trans_geoms, crs="EPSG:4326")
-    except Exception as e:
-        st.sidebar.warning(f"Supabase Transmission Query Warning: {e}")
+    except Exception:
+        logger.warning("Supabase transmission query failed", exc_info=True)
+        st.sidebar.warning("Transmission line data is temporarily unavailable. Using default transmission distance estimates.")
 
     # 3. Load Datasets with Fallback Support
     try:
@@ -987,6 +998,50 @@ map_selected_id = None
 if map_selection and getattr(map_selection, "selection", None):
     sel_objects = map_selection.selection.get("objects", {})
     if sel_objects.get("candidate_sites"):
+        map_clicked_site = sel_objects["candidate_sites"][0]
+        map_clicked_type = "candidate"
+        map_selection_sig = (
+            "candidate",
+            map_clicked_site.get("site_title"),
+            map_clicked_site.get("source_lat"),
+            map_clicked_site.get("source_lon"),
+        )
+        map_raw_site = map_clicked_site
+        map_raw_type = "candidate"
+        map_selected_id = _match_clicked_site_id(map_raw_site, "candidate")
+    elif sel_objects.get("charger_core"):
+        map_clicked_site = sel_objects["charger_core"][0]
+        map_clicked_type = "charger"
+        map_selection_sig = (
+            "charger",
+            map_clicked_site.get("site_title"),
+            map_clicked_site.get("lat"),
+            map_clicked_site.get("lon"),
+        )
+        map_raw_site = map_clicked_site
+        map_raw_type = "charger"
+        map_selected_id = _match_clicked_site_id(map_raw_site, "charger")
+
+if map_selection_sig and st.session_state.get("ev_last_map_sig") != map_selection_sig:
+    st.session_state["ev_last_map_sig"] = map_selection_sig
+    matched_key = ""
+    for key, (stype, sdata) in site_lookup.items():
+        if stype == map_clicked_type and sdata.get("site_title") == map_clicked_site.get("site_title"):
+            matched_key = key
+            break
+    if matched_key:
+        st.session_state["ev_keyboard_site_selector"] = matched_key
+
+if st.session_state.get("ev_keyboard_site_selector") not in selector_options:
+    st.session_state["ev_keyboard_site_selector"] = ""
+
+chosen_key = st.selectbox(
+    "Inspect Site (Keyboard & Screen Reader Selector)",
+    options=selector_options,
+    format_func=lambda k: selector_labels.get(k, k),
+    key="ev_keyboard_site_selector",
+    help="Use keyboard arrows and Enter to inspect any candidate site or active DCFC hub without pointer hover or map clicking.",
+)
         map_raw_site = sel_objects["candidate_sites"][0]
         map_raw_type = "candidate"
         map_selected_id = _match_clicked_site_id(map_raw_site, "candidate")

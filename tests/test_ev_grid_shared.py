@@ -7,10 +7,9 @@ from types import SimpleNamespace
 
 import pandas as pd
 import pytest
-
 from ev_grid_shared import (
-    CapexBreakdown,
     THEME_TOKENS,
+    CapexBreakdown,
     __version__,
     build_candidate_sites_layer,
     build_charger_layers,
@@ -126,7 +125,14 @@ def test_extract_transmission_paths_empty_input():
 
 def test_build_pydeck_layers_includes_expected_ids_including_charger_core():
     trans_df = pd.DataFrame(
-        [{"path": [[-80.0, 40.4], [-79.9, 40.5]], "voltage": 500, "color": [255, 107, 158, 240], "width": 7.0}]
+        [
+            {
+                "path": [[-80.0, 40.4], [-79.9, 40.5]],
+                "voltage": 500,
+                "color": [255, 107, 158, 240],
+                "width": 7.0,
+            }
+        ]
     )
     candidates_df = pd.DataFrame(
         [

@@ -10,7 +10,6 @@ import requests
 import streamlit as st
 from shapely.geometry import Point
 
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -200,7 +199,4 @@ def test_load_data_falls_back_offline_on_request_exception(grid_simulator_module
     assert provenance["chargers"]["mode"] == "offline_fallback"
     assert not candidate_df.empty
     assert candidate_df["dist_miles"].nunique() > 1
-    assert any(
-        "unreachable" in str(msg).lower()
-        for msg in provenance.get("warnings", [])
-    )
+    assert any("unreachable" in str(msg).lower() for msg in provenance.get("warnings", []))

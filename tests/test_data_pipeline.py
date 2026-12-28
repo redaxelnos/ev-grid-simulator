@@ -303,8 +303,8 @@ def test_streamlit_app_shows_explicit_fallback_label_when_traffic_missing(monkey
     assert not at.exception
     aadt_metrics = [m for m in at.metric if "Average Annual Daily Traffic" in m.label]
     assert aadt_metrics
-    assert "Fallback Constant" in aadt_metrics[0].label
-    assert aadt_metrics[0].value == "5,500"
+    assert aadt_metrics[0].value == "Unavailable"
+    assert "unavailable" in (aadt_metrics[0].delta or "").lower()
     sidebar_warnings = " ".join(w.value for w in at.sidebar.warning)
     assert "PennDOT roadway traffic" in sidebar_warnings
     assert "dlc_traffic.parquet" not in sidebar_warnings

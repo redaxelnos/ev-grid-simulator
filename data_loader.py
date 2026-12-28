@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from enum import Enum
 import json
+import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 import geopandas as gpd
 import numpy as np
@@ -13,13 +16,48 @@ import requests
 
 from grid_domain import compute_grid_stress, format_distance, format_stress_index, round_distance_columns
 
+logger = logging.getLogger(__name__)
+
 NLR_STATIONS_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
 
-DEFAULT_FALLBACK_AADT = 5500
-DEFAULT_FALLBACK_TRK_PCT = 6.0
-DEFAULT_FALLBACK_CHARGER_DIST_MILES = 5.0
-DEFAULT_FALLBACK_TRANS_DIST_MILES = 1.5
-DEFAULT_FALLBACK_MUD_DIST_MILES = 2.0
+
+class DataStatus(str, Enum):
+    LIVE = "LIVE"
+    DEGRADED = "DEGRADED"
+    UNAVAILABLE = "UNAVAILABLE"
+
+
+T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class DataEnvelope(Generic[T]):
+    status: DataStatus
+    data: T
+    message: str
+    source: str = ""
+    mode: str = ""
+    label: str = ""
+    source_name: str = ""
+    refreshed_at: str | None = None
+    row_count: int = 0
+    warning: str | None = None
+
+    def to_status_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status.value,
+            "source": self.source,
+            "mode": self.mode,
+            "label": self.label,
+            "source_name": self.source_name,
+            "refreshed_at": self.refreshed_at,
+            "row_count": int(self.row_count),
+            "count": int(self.row_count),
+            "is_fallback": self.status != DataStatus.LIVE,
+            "detail": self.message,
+            "message": self.message,
+            "warning": self.warning,
+        }
 
 
 def load_manifest(manifest_path: str | Path = "data_manifest.json") -> dict[str, Any]:
@@ -71,36 +109,52 @@ def load_hud_muds(
     file_path = Path(path)
 
     if not file_path.exists():
-        return gpd.GeoDataFrame(), {
-            "mode": "fallback",
-            "label": "Fallback Constant",
-            "source_name": source_name,
-            "refreshed_at": refreshed_at,
-            "row_count": 0,
-            "warning": "HUD Multi-Unit Dwelling dataset is unavailable; using fallback constants.",
-        }
+        msg = "HUD Multi-Unit Dwelling dataset is unavailable; multifamily proximity metrics will display as Unavailable."
+        return gpd.GeoDataFrame(), DataEnvelope(
+            status=DataStatus.UNAVAILABLE,
+            data=None,
+            message=msg,
+            source="missing",
+            mode="unavailable",
+            label="Unavailable",
+            source_name=source_name,
+            refreshed_at=refreshed_at,
+            row_count=0,
+            warning=msg,
+        ).to_status_dict()
 
     try:
         mud_df = pd.read_parquet(file_path)
-    except (OSError, ValueError, RuntimeError) as exc:
-        return gpd.GeoDataFrame(), {
-            "mode": "fallback",
-            "label": "Fallback Constant",
-            "source_name": source_name,
-            "refreshed_at": refreshed_at,
-            "row_count": 0,
-            "warning": f"Failed to read {file_path.name}: {exc}. Using fallback constants.",
-        }
+    except (OSError, ValueError, RuntimeError):
+        logger.warning("Failed to read HUD MUD dataset %s", file_path, exc_info=True)
+        msg = f"HUD MUD dataset ({file_path.name}) could not be read; multifamily proximity metrics are Unavailable."
+        return gpd.GeoDataFrame(), DataEnvelope(
+            status=DataStatus.UNAVAILABLE,
+            data=None,
+            message=msg,
+            source="missing",
+            mode="unavailable",
+            label="Unavailable",
+            source_name=source_name,
+            refreshed_at=refreshed_at,
+            row_count=0,
+            warning=msg,
+        ).to_status_dict()
 
     if "LAT" not in mud_df.columns or "LON" not in mud_df.columns:
-        return gpd.GeoDataFrame(), {
-            "mode": "fallback",
-            "label": "Fallback Constant",
-            "source_name": source_name,
-            "refreshed_at": refreshed_at,
-            "row_count": 0,
-            "warning": f"{file_path.name} is missing LAT/LON columns; using fallback constants.",
-        }
+        msg = f"HUD MUD dataset ({file_path.name}) is missing LAT/LON columns; multifamily proximity metrics are Unavailable."
+        return gpd.GeoDataFrame(), DataEnvelope(
+            status=DataStatus.UNAVAILABLE,
+            data=None,
+            message=msg,
+            source="missing",
+            mode="unavailable",
+            label="Unavailable",
+            source_name=source_name,
+            refreshed_at=refreshed_at,
+            row_count=0,
+            warning=msg,
+        ).to_status_dict()
 
     mud_df = mud_df.copy()
     mud_df["LAT"] = pd.to_numeric(mud_df["LAT"], errors="coerce")
@@ -108,14 +162,19 @@ def load_hud_muds(
     mud_df = mud_df.dropna(subset=["LAT", "LON"]).reset_index(drop=True)
 
     if mud_df.empty:
-        return gpd.GeoDataFrame(), {
-            "mode": "fallback",
-            "label": "Fallback Constant",
-            "source_name": source_name,
-            "refreshed_at": refreshed_at,
-            "row_count": 0,
-            "warning": f"{file_path.name} has zero rows with valid LAT/LON coordinates; using fallback constants.",
-        }
+        msg = f"HUD MUD dataset ({file_path.name}) has zero rows with valid LAT/LON coordinates; multifamily proximity metrics are Unavailable."
+        return gpd.GeoDataFrame(), DataEnvelope(
+            status=DataStatus.UNAVAILABLE,
+            data=None,
+            message=msg,
+            source="missing",
+            mode="unavailable",
+            label="Unavailable",
+            source_name=source_name,
+            refreshed_at=refreshed_at,
+            row_count=0,
+            warning=msg,
+        ).to_status_dict()
 
     mud_gdf = gpd.GeoDataFrame(
         mud_df,
@@ -123,14 +182,18 @@ def load_hud_muds(
         crs="EPSG:4326",
     )
 
-    return mud_gdf, {
-        "mode": "empirical",
-        "label": "HUD Empirical",
-        "source_name": source_name,
-        "refreshed_at": refreshed_at,
-        "row_count": int(len(mud_gdf)),
-        "warning": None,
-    }
+    return mud_gdf, DataEnvelope(
+        status=DataStatus.LIVE,
+        data=None,
+        message=f"Loaded {len(mud_gdf)} HUD MUD records from {file_path.name}.",
+        source="bundled",
+        mode="empirical",
+        label="HUD Empirical",
+        source_name=source_name,
+        refreshed_at=refreshed_at,
+        row_count=int(len(mud_gdf)),
+        warning=None,
+    ).to_status_dict()
 
 
 def load_traffic(
@@ -144,71 +207,101 @@ def load_traffic(
     file_path = Path(path)
 
     if not file_path.exists():
-        return gpd.GeoDataFrame(), {
-            "mode": "fallback",
-            "label": "Fallback Constant",
-            "source_name": source_name,
-            "refreshed_at": refreshed_at,
-            "row_count": 0,
-            "warning": "PennDOT roadway traffic dataset is unavailable; using fallback constants (5,500 vehicles/day Average Annual Daily Traffic / 6.0% truck share).",
-        }
+        msg = "PennDOT roadway traffic dataset is unavailable; Average Annual Daily Traffic and truck share metrics will display as Unavailable."
+        return gpd.GeoDataFrame(), DataEnvelope(
+            status=DataStatus.UNAVAILABLE,
+            data=None,
+            message=msg,
+            source="missing",
+            mode="unavailable",
+            label="Unavailable",
+            source_name=source_name,
+            refreshed_at=refreshed_at,
+            row_count=0,
+            warning=msg,
+        ).to_status_dict()
 
     try:
         traffic_gdf = gpd.read_parquet(file_path)
-    except (OSError, ValueError, RuntimeError) as exc:
-        return gpd.GeoDataFrame(), {
-            "mode": "fallback",
-            "label": "Fallback Constant",
-            "source_name": source_name,
-            "refreshed_at": refreshed_at,
-            "row_count": 0,
-            "warning": f"Failed to read GeoParquet {file_path.name}: {exc}. Using fallback constants (5,500 AADT / 6.0% truck mix).",
-        }
+    except (OSError, ValueError, RuntimeError):
+        logger.warning("Failed to read PennDOT traffic GeoParquet %s", file_path, exc_info=True)
+        msg = f"PennDOT traffic dataset ({file_path.name}) could not be read; AADT and truck mix metrics are Unavailable."
+        return gpd.GeoDataFrame(), DataEnvelope(
+            status=DataStatus.UNAVAILABLE,
+            data=None,
+            message=msg,
+            source="missing",
+            mode="unavailable",
+            label="Unavailable",
+            source_name=source_name,
+            refreshed_at=refreshed_at,
+            row_count=0,
+            warning=msg,
+        ).to_status_dict()
 
     if traffic_gdf.empty or "geometry" not in traffic_gdf.columns:
-        return gpd.GeoDataFrame(), {
-            "mode": "fallback",
-            "label": "Fallback Constant",
-            "source_name": source_name,
-            "refreshed_at": refreshed_at,
-            "row_count": 0,
-            "warning": f"{file_path.name} has no valid roadway geometries; using fallback constants.",
-        }
+        msg = f"PennDOT traffic dataset ({file_path.name}) has no valid roadway geometries; traffic metrics are Unavailable."
+        return gpd.GeoDataFrame(), DataEnvelope(
+            status=DataStatus.UNAVAILABLE,
+            data=None,
+            message=msg,
+            source="missing",
+            mode="unavailable",
+            label="Unavailable",
+            source_name=source_name,
+            refreshed_at=refreshed_at,
+            row_count=0,
+            warning=msg,
+        ).to_status_dict()
 
     traffic_gdf = traffic_gdf[traffic_gdf.geometry.notna() & (~traffic_gdf.geometry.is_empty)].copy()
     if traffic_gdf.empty:
-        return gpd.GeoDataFrame(), {
-            "mode": "fallback",
-            "label": "Fallback Constant",
-            "source_name": source_name,
-            "refreshed_at": refreshed_at,
-            "row_count": 0,
-            "warning": f"{file_path.name} contains only empty geometries; using fallback constants.",
-        }
+        msg = f"PennDOT traffic dataset ({file_path.name}) contains only empty geometries; traffic metrics are Unavailable."
+        return gpd.GeoDataFrame(), DataEnvelope(
+            status=DataStatus.UNAVAILABLE,
+            data=None,
+            message=msg,
+            source="missing",
+            mode="unavailable",
+            label="Unavailable",
+            source_name=source_name,
+            refreshed_at=refreshed_at,
+            row_count=0,
+            warning=msg,
+        ).to_status_dict()
 
     has_aadt = "CUR_AADT" in traffic_gdf.columns or "cur_aadt" in traffic_gdf.columns
     has_trk = "TRK_PCT" in traffic_gdf.columns or "trk_pct" in traffic_gdf.columns
     if not (has_aadt and has_trk):
-        return gpd.GeoDataFrame(), {
-            "mode": "fallback",
-            "label": "Fallback Constant",
-            "source_name": source_name,
-            "refreshed_at": refreshed_at,
-            "row_count": 0,
-            "warning": "PennDOT roadway traffic dataset is missing required traffic volume or truck share fields; using fallback constants.",
-        }
+        msg = "PennDOT roadway traffic dataset is missing required traffic volume or truck share fields; traffic metrics are Unavailable."
+        return gpd.GeoDataFrame(), DataEnvelope(
+            status=DataStatus.UNAVAILABLE,
+            data=None,
+            message=msg,
+            source="missing",
+            mode="unavailable",
+            label="Unavailable",
+            source_name=source_name,
+            refreshed_at=refreshed_at,
+            row_count=0,
+            warning=msg,
+        ).to_status_dict()
 
     if traffic_gdf.crs is None:
         traffic_gdf = traffic_gdf.set_crs("EPSG:4326")
 
-    return traffic_gdf, {
-        "mode": "empirical",
-        "label": "PennDOT Empirical",
-        "source_name": source_name,
-        "refreshed_at": refreshed_at,
-        "row_count": int(len(traffic_gdf)),
-        "warning": None,
-    }
+    return traffic_gdf, DataEnvelope(
+        status=DataStatus.LIVE,
+        data=None,
+        message=f"Loaded {len(traffic_gdf)} PennDOT roadway segments from {file_path.name}.",
+        source="bundled",
+        mode="empirical",
+        label="PennDOT Empirical",
+        source_name=source_name,
+        refreshed_at=refreshed_at,
+        row_count=int(len(traffic_gdf)),
+        warning=None,
+    ).to_status_dict()
 
 
 def _normalize_chargers_gdf(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
@@ -250,18 +343,23 @@ def _load_offline_chargers(
     file_path = Path(fallback_path)
 
     if not file_path.exists():
+        msg = f"{reason} Bundled {file_path.name} is unavailable; charger distance metrics will display as Unavailable."
         return gpd.GeoDataFrame(
             columns=["station_name", "ev_network", "ev_dc_fast_num", "geometry"],
             geometry="geometry",
             crs="EPSG:4326",
-        ), {
-            "mode": "fallback",
-            "label": "Fallback Constant",
-            "source_name": source_name,
-            "refreshed_at": refreshed_at,
-            "row_count": 0,
-            "warning": f"{reason} Bundled {file_path.name} not found; using constant 5.0-mile fallback.",
-        }
+        ), DataEnvelope(
+            status=DataStatus.UNAVAILABLE,
+            data=None,
+            message=msg,
+            source="missing",
+            mode="unavailable",
+            label="Unavailable",
+            source_name=source_name,
+            refreshed_at=refreshed_at,
+            row_count=0,
+            warning=msg,
+        ).to_status_dict()
 
     try:
         offline_gdf = gpd.read_parquet(file_path)
@@ -269,27 +367,38 @@ def _load_offline_chargers(
         if offline_gdf.empty:
             raise ValueError(f"{file_path.name} contains zero valid charger points.")
         offline_gdf = _normalize_chargers_gdf(offline_gdf)
-        return offline_gdf, {
-            "mode": "offline_fallback",
-            "label": f"Offline Snapshot ({snapshot_date})",
-            "source_name": source_name,
-            "refreshed_at": refreshed_at,
-            "row_count": int(len(offline_gdf)),
-            "warning": f"{reason} Loaded {len(offline_gdf)} bundled fast-charging stations from offline snapshot ({snapshot_date}).",
-        }
-    except (OSError, ValueError, RuntimeError) as exc:
+        msg = f"{reason} Loaded {len(offline_gdf)} bundled fast-charging stations from offline snapshot ({snapshot_date})."
+        return offline_gdf, DataEnvelope(
+            status=DataStatus.DEGRADED,
+            data=None,
+            message=msg,
+            source="bundled_fallback",
+            mode="offline_fallback",
+            label=f"Offline Snapshot ({snapshot_date})",
+            source_name=source_name,
+            refreshed_at=refreshed_at,
+            row_count=int(len(offline_gdf)),
+            warning=msg,
+        ).to_status_dict()
+    except (OSError, ValueError, RuntimeError):
+        logger.warning("Failed to load bundled offline chargers from %s", file_path, exc_info=True)
+        msg = f"{reason} Bundled offline charger snapshot could not be read; charger distance metrics are Unavailable."
         return gpd.GeoDataFrame(
             columns=["station_name", "ev_network", "ev_dc_fast_num", "geometry"],
             geometry="geometry",
             crs="EPSG:4326",
-        ), {
-            "mode": "fallback",
-            "label": "Fallback Constant",
-            "source_name": source_name,
-            "refreshed_at": refreshed_at,
-            "row_count": 0,
-            "warning": f"{reason} Failed to load bundled {file_path.name}: {exc}. Using constant 5.0-mile fallback.",
-        }
+        ), DataEnvelope(
+            status=DataStatus.UNAVAILABLE,
+            data=None,
+            message=msg,
+            source="missing",
+            mode="unavailable",
+            label="Unavailable",
+            source_name=source_name,
+            refreshed_at=refreshed_at,
+            row_count=0,
+            warning=msg,
+        ).to_status_dict()
 
 
 def load_chargers(
@@ -361,14 +470,18 @@ def load_chargers(
                             fallback_reason = "NREL/NLR API returned zero DCFC stations inside the DLC footprint."
                         else:
                             local_chargers_gdf = _normalize_chargers_gdf(local_chargers_gdf)
-                            return local_chargers_gdf, {
-                                "mode": "live",
-                                "label": "Live NREL API",
-                                "source_name": "NREL/NLR Alternative Fuel Stations API (Live)",
-                                "refreshed_at": None,
-                                "row_count": int(len(local_chargers_gdf)),
-                                "warning": None,
-                            }
+                            return local_chargers_gdf, DataEnvelope(
+                                status=DataStatus.LIVE,
+                                data=None,
+                                message="Live NREL/NLR DCFC station feed.",
+                                source="live",
+                                mode="live",
+                                label="Live NREL API",
+                                source_name="NREL/NLR Alternative Fuel Stations API (Live)",
+                                refreshed_at=None,
+                                row_count=int(len(local_chargers_gdf)),
+                                warning=None,
+                            ).to_status_dict()
     except (requests.exceptions.RequestException, ValueError, KeyError) as exc:
         fallback_reason = f"External NREL/NLR API unreachable ({type(exc).__name__})."
 
@@ -417,11 +530,11 @@ def compute_site_metrics(
         gas_final = nearest_join.to_crs(epsg=4326)
     else:
         gas_final = gas_stations_gdf.reset_index(drop=True).copy()
-        gas_final["dist_miles"] = DEFAULT_FALLBACK_CHARGER_DIST_MILES
-        gas_final["target_lon"] = gas_final.geometry.x
-        gas_final["target_lat"] = gas_final.geometry.y
-        gas_final["ev_network"] = "None"
-        gas_final["station_name"] = "None"
+        gas_final["dist_miles"] = np.nan
+        gas_final["target_lon"] = np.nan
+        gas_final["target_lat"] = np.nan
+        gas_final["ev_network"] = "Unavailable"
+        gas_final["station_name"] = "Unavailable"
 
     # 2. Transmission Distance Join (EPSG:2272)
     if not transmission_gdf.empty and not gas_final.empty:
@@ -437,9 +550,9 @@ def compute_site_metrics(
 
         trans_nearest = gpd.sjoin_nearest(gas_final_m, trans_m, how="left", distance_col="trans_dist_feet")
         trans_nearest = trans_nearest[~trans_nearest.index.duplicated(keep="first")].reset_index(drop=True)
-        gas_final["trans_dist_miles"] = (trans_nearest["trans_dist_feet"] / 5280.0).fillna(2.0).round(2)
+        gas_final["trans_dist_miles"] = (trans_nearest["trans_dist_feet"] / 5280.0).round(2)
     else:
-        gas_final["trans_dist_miles"] = DEFAULT_FALLBACK_TRANS_DIST_MILES
+        gas_final["trans_dist_miles"] = np.nan
 
     # 3. PennDOT Traffic Spatial Join (EPSG:2272, Case-Insensitive Resolution)
     if not traffic_gdf.empty and not gas_final.empty:
@@ -471,18 +584,18 @@ def compute_site_metrics(
         )
 
         gas_final["aadt_index"] = (
-            pd.to_numeric(traffic_nearest[aadt_col], errors="coerce").fillna(DEFAULT_FALLBACK_AADT).astype(int)
+            pd.to_numeric(traffic_nearest[aadt_col], errors="coerce").astype(float)
             if aadt_col
-            else DEFAULT_FALLBACK_AADT
+            else np.nan
         )
         gas_final["trk_pct"] = (
-            pd.to_numeric(traffic_nearest[trk_col], errors="coerce").fillna(DEFAULT_FALLBACK_TRK_PCT).astype(float)
+            pd.to_numeric(traffic_nearest[trk_col], errors="coerce").astype(float)
             if trk_col
-            else DEFAULT_FALLBACK_TRK_PCT
+            else np.nan
         )
     else:
-        gas_final["aadt_index"] = DEFAULT_FALLBACK_AADT
-        gas_final["trk_pct"] = DEFAULT_FALLBACK_TRK_PCT
+        gas_final["aadt_index"] = np.nan
+        gas_final["trk_pct"] = np.nan
 
     # 4. HUD MUD Spatial Join (EPSG:2272, Case-Insensitive Resolution)
     if not mud_gdf.empty and not gas_final.empty:
@@ -522,15 +635,15 @@ def compute_site_metrics(
             else ("total_unit_count" if "total_unit_count" in mud_nearest.columns else None)
         )
 
-        gas_final["nearest_mud_name"] = mud_nearest[name_col].fillna("None") if name_col else "None"
+        gas_final["nearest_mud_name"] = mud_nearest[name_col].fillna("Unavailable") if name_col else "Unavailable"
         gas_final["nearest_mud_units"] = (
-            pd.to_numeric(mud_nearest[unit_col], errors="coerce").fillna(0).astype(int) if unit_col else 0
+            pd.to_numeric(mud_nearest[unit_col], errors="coerce").astype(float) if unit_col else np.nan
         )
         gas_final["mud_dist_miles"] = (mud_nearest["mud_dist_feet"] / 5280.0).round(2)
     else:
-        gas_final["nearest_mud_name"] = "None"
-        gas_final["nearest_mud_units"] = 0
-        gas_final["mud_dist_miles"] = DEFAULT_FALLBACK_MUD_DIST_MILES
+        gas_final["nearest_mud_name"] = "Unavailable"
+        gas_final["nearest_mud_units"] = np.nan
+        gas_final["mud_dist_miles"] = np.nan
 
     # --- VERIFIED CENSUS-TRACT SPATIAL JOIN (CEJST v1.0 & IRS SECTION 30C) ---
     from tract_eligibility import DEFAULT_VINTAGE, assign_tract_eligibility, load_tract_dataset
@@ -552,9 +665,11 @@ def compute_site_metrics(
         columns=("dist_miles", "trans_dist_miles", "mud_dist_miles"),
     )
     gas_final["real_grid_stress"] = gas_final["trans_dist_miles"].apply(
-        lambda d: compute_grid_stress(d)
+        lambda d: np.nan if pd.isna(d) else compute_grid_stress(d)
     )
-    gas_final["stress_display"] = gas_final["real_grid_stress"].apply(format_stress_index)
+    gas_final["stress_display"] = gas_final["real_grid_stress"].apply(
+        lambda s: "Unavailable" if pd.isna(s) else format_stress_index(s)
+    )
 
     gas_final["feeder_headroom_pct"] = np.clip(100.0 - (gas_final["trans_dist_miles"] * 35.0), 10.0, 95.0).round(1)
     gas_final["site_title"] = gas_final.get("name", pd.Series(["Gas Station"] * len(gas_final))).fillna(

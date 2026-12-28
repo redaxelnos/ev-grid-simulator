@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 import requests
 
+from grid_domain import compute_grid_stress, format_distance, format_stress_index, round_distance_columns
 logger = logging.getLogger(__name__)
 
 NLR_STATIONS_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
@@ -110,6 +111,14 @@ def load_hud_muds(
     file_path = Path(path)
 
     if not file_path.exists():
+        return gpd.GeoDataFrame(), {
+            "mode": "fallback",
+            "label": "Fallback Constant",
+            "source_name": source_name,
+            "refreshed_at": refreshed_at,
+            "row_count": 0,
+            "warning": "HUD Multi-Unit Dwelling dataset is unavailable; using fallback constants.",
+        }
         msg = f"HUD MUD dataset ({file_path.name}) is unavailable; multifamily proximity metrics will display as Unavailable."
         return gpd.GeoDataFrame(), DataEnvelope(
             status=DataStatus.UNAVAILABLE,
@@ -208,6 +217,14 @@ def load_traffic(
     file_path = Path(path)
 
     if not file_path.exists():
+        return gpd.GeoDataFrame(), {
+            "mode": "fallback",
+            "label": "Fallback Constant",
+            "source_name": source_name,
+            "refreshed_at": refreshed_at,
+            "row_count": 0,
+            "warning": "PennDOT roadway traffic dataset is unavailable; using fallback constants (5,500 vehicles/day Average Annual Daily Traffic / 6.0% truck share).",
+        }
         msg = f"PennDOT traffic dataset ({file_path.name}) is unavailable; AADT and truck mix metrics will display as Unavailable."
         return gpd.GeoDataFrame(), DataEnvelope(
             status=DataStatus.UNAVAILABLE,
@@ -274,6 +291,14 @@ def load_traffic(
     has_aadt = "CUR_AADT" in traffic_gdf.columns or "cur_aadt" in traffic_gdf.columns
     has_trk = "TRK_PCT" in traffic_gdf.columns or "trk_pct" in traffic_gdf.columns
     if not (has_aadt and has_trk):
+        return gpd.GeoDataFrame(), {
+            "mode": "fallback",
+            "label": "Fallback Constant",
+            "source_name": source_name,
+            "refreshed_at": refreshed_at,
+            "row_count": 0,
+            "warning": "PennDOT roadway traffic dataset is missing required traffic volume or truck share fields; using fallback constants.",
+        }
         msg = f"PennDOT traffic dataset ({file_path.name}) is missing CUR_AADT or TRK_PCT columns; traffic metrics are Unavailable."
         return gpd.GeoDataFrame(), DataEnvelope(
             status=DataStatus.UNAVAILABLE,
@@ -368,6 +393,15 @@ def _load_offline_chargers(
         if offline_gdf.empty:
             raise ValueError(f"{file_path.name} contains zero valid charger points.")
         offline_gdf = _normalize_chargers_gdf(offline_gdf)
+        return offline_gdf, {
+            "mode": "offline_fallback",
+            "label": f"Offline Snapshot ({snapshot_date})",
+            "source_name": source_name,
+            "refreshed_at": refreshed_at,
+            "row_count": int(len(offline_gdf)),
+            "warning": f"{reason} Loaded {len(offline_gdf)} bundled fast-charging stations from offline snapshot ({snapshot_date}).",
+        }
+    except (OSError, ValueError, RuntimeError) as exc:
         msg = f"{reason} Loaded {len(offline_gdf)} bundled DCFC stations from {file_path.name} (snapshot {snapshot_date})."
         return offline_gdf, DataEnvelope(
             status=DataStatus.DEGRADED,
@@ -662,7 +696,14 @@ def compute_site_metrics(
     gas_final["source_lon"] = gas_final.geometry.x
     gas_final["source_lat"] = gas_final.geometry.y
 
-    gas_final["real_grid_stress"] = (50.0 + (gas_final["trans_dist_miles"] * 16.5)).clip(20.0, 100.0).round(1)
+    gas_final = round_distance_columns(
+        gas_final,
+        columns=("dist_miles", "trans_dist_miles", "mud_dist_miles"),
+    )
+    gas_final["real_grid_stress"] = gas_final["trans_dist_miles"].apply(
+        lambda d: compute_grid_stress(d)
+    )
+    gas_final["stress_display"] = gas_final["real_grid_stress"].apply(format_stress_index)
 
     gas_final["feeder_headroom_pct"] = np.clip(100.0 - (gas_final["trans_dist_miles"] * 35.0), 10.0, 95.0).round(1)
     gas_final["site_title"] = gas_final.get("name", pd.Series(["Gas Station"] * len(gas_final))).fillna(
@@ -677,10 +718,16 @@ def compute_site_metrics(
         chargers_final["lat"] = chargers_final.geometry.y
         chargers_final["site_title"] = chargers_final["station_name"]
         chargers_final["ev_network"] = chargers_final["ev_network"]
+        chargers_final["status"] = "Active DC Fast-Charging Hub"
+        chargers_final["dist_miles"] = 0.0
+        chargers_final["trans_dist_miles"] = 0.0
+        chargers_final["dist_miles_str"] = format_distance(0.0)
+        chargers_final["trans_dist_miles_str"] = format_distance(0.0)
+        chargers_final["stress_display"] = "Active Hub"
         chargers_final["tract_geoid"] = "N/A (Active Hub)"
         chargers_final["j40_status"] = "N/A (Active Hub)"
         chargers_final["section_30c_status"] = "N/A (Active Hub)"
-        chargers_final["qualification_basis"] = "Existing operational DCFC hub"
+        chargers_final["qualification_basis"] = "Existing operational DC Fast-Charging hub"
         chargers_final["dataset_vintage"] = dataset_vintage_label
         chargers_final_df = pd.DataFrame(chargers_final.drop(columns=["geometry"]))
     else:

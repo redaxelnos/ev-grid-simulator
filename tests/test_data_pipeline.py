@@ -351,10 +351,10 @@ def test_streamlit_app_renders_provenance_and_offline_fallback(monkeypatch):
         at.run()
 
     assert not at.exception
-    # KPI metric for Avg PennDOT AADT should not be fallback constant 5,500
-    aadt_metrics = [m for m in at.metric if "AADT" in m.label]
+    # KPI metric for Avg PennDOT Average Annual Daily Traffic should not be fallback constant 5,500
+    aadt_metrics = [m for m in at.metric if "Average Annual Daily Traffic" in m.label]
     assert aadt_metrics
-    assert aadt_metrics[0].label == "Avg PennDOT AADT"
+    assert aadt_metrics[0].label == "Avg PennDOT Average Annual Daily Traffic"
     assert aadt_metrics[0].value != "5,500"
 
     # Provenance caption and sidebar should reflect Offline Snapshot and manifest
@@ -415,9 +415,10 @@ def test_streamlit_app_shows_explicit_fallback_label_when_traffic_missing(monkey
         at.run()
 
     assert not at.exception
-    aadt_metrics = [m for m in at.metric if "AADT" in m.label]
+    aadt_metrics = [m for m in at.metric if "Average Annual Daily Traffic" in m.label]
     assert aadt_metrics
     assert aadt_metrics[0].value == "Unavailable"
     assert "unavailable" in (aadt_metrics[0].delta or "").lower()
     sidebar_warnings = " ".join(w.value for w in at.sidebar.warning)
-    assert "dlc_traffic.parquet" in sidebar_warnings
+    assert "PennDOT roadway traffic" in sidebar_warnings
+    assert "dlc_traffic.parquet" not in sidebar_warnings

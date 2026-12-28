@@ -101,7 +101,8 @@ def test_offline_charger_fallback_and_hud_join(mock_behavior):
         mock_session.get.return_value = resp
 
     with patch("grid_simulator.requests.Session", return_value=mock_session), patch(
-        "grid_simulator._get_secret", side_effect=lambda k, d=None: None if k == "DATABASE_URL" else d
+        "grid_simulator._get_secret",
+        side_effect=lambda k, d=None: "test-nrel-key" if k == "NREL_API_KEY" else (None if k == "DATABASE_URL" else d),
     ):
         candidate_df, chargers_df, trans_df, dataset_status = grid_simulator.load_data()
 
@@ -122,11 +123,12 @@ def test_offline_charger_fallback_and_hud_join(mock_behavior):
     assert candidate_df["mud_dist_miles"].nunique() > 1
     assert not (candidate_df["nearest_mud_name"] == "None").all()
 
-    # Traffic provenance checks (bundled dlc_traffic.parquet lacks geometry)
-    assert dataset_status["traffic"]["source"] == "missing"
-    assert dataset_status["traffic"]["is_fallback"] is True
-    assert candidate_df["aadt_index"].isna().all()
-    assert candidate_df["trk_pct"].isna().all()
+    # Traffic provenance checks (upgraded dlc_traffic.parquet on main includes roadway geometry)
+    assert dataset_status["traffic"]["source"] == "bundled"
+    assert dataset_status["traffic"]["is_fallback"] is False
+    assert dataset_status["traffic"]["count"] > 0
+    assert candidate_df["aadt_index"].nunique() > 1
+    assert candidate_df["trk_pct"].nunique() > 1
 
     # Transmission provenance checks (no DATABASE_URL configured)
     assert dataset_status["transmission"]["source"] == "missing"
@@ -153,7 +155,8 @@ def test_live_nrel_api_success():
     mock_session.get.return_value = resp
 
     with patch("grid_simulator.requests.Session", return_value=mock_session), patch(
-        "grid_simulator._get_secret", side_effect=lambda k, d=None: None if k == "DATABASE_URL" else d
+        "grid_simulator._get_secret",
+        side_effect=lambda k, d=None: "test-nrel-key" if k == "NREL_API_KEY" else (None if k == "DATABASE_URL" else d),
     ):
         candidate_df, chargers_df, _, dataset_status = grid_simulator.load_data()
 
@@ -214,8 +217,28 @@ def test_format_traffic_display_fallback_vs_empirical():
     assert trk_ok == "8.5%"
 
 
+def test_missing_traffic_geometry_sets_fallback_status(tmp_path, monkeypatch):
+    """When dlc_traffic.parquet lacks geometry, load_data() flags traffic as fallback."""
+    for fname in ["county_boundaries.parquet", "gas_stations.parquet", "chargers.parquet", "dlc_hud_muds.parquet"]:
+        shutil.copy(REPO_DIR / fname, tmp_path / fname)
+
+    pd.DataFrame({"CUR_AADT": [12000], "TRK_PCT": [5.0]}).to_parquet(tmp_path / "dlc_traffic.parquet")
+    monkeypatch.chdir(tmp_path)
+
+    mock_session = MagicMock()
+    mock_session.get.side_effect = requests.exceptions.ConnectionError("offline")
+
+    with patch("grid_simulator.requests.Session", return_value=mock_session), patch(
+        "grid_simulator._get_secret", side_effect=lambda k, d=None: None if k == "DATABASE_URL" else d
+    ):
+        _, _, _, dataset_status = grid_simulator.load_data()
+
+    assert dataset_status["traffic"]["source"] == "missing"
+    assert dataset_status["traffic"]["is_fallback"] is True
+
+
 def test_streamlit_ui_provenance_and_fallback_labels():
-    """Streamlit UI surfaces traffic provenance warnings, offline charger snapshot, and removes Zero Proxy claims."""
+    """Streamlit UI surfaces empirical traffic provenance, offline charger snapshot, and removes Zero Proxy claims."""
     mock_session = MagicMock()
     mock_session.get.side_effect = requests.exceptions.ConnectionError("NREL offline")
 
@@ -224,16 +247,14 @@ def test_streamlit_ui_provenance_and_fallback_labels():
 
     assert not at.exception, f"App raised unexpected exception: {at.exception}"
 
-    # Verify KPI bar labels Avg PennDOT AADT as unavailable instead of 5,500
+    # Verify KPI bar displays empirical Avg PennDOT AADT instead of fallback constant 5,500
     aadt_metric = next(m for m in at.metric if m.label == "Avg PennDOT AADT")
-    assert aadt_metric.value == "N/A"
-    assert "Traffic geometry unavailable" in (aadt_metric.delta or "")
+    assert aadt_metric.value != "5,500"
+    assert "PennDOT Empirical" in (aadt_metric.delta or "")
 
-    # Verify sidebar provenance warning and offline charger indicator
-    sidebar_warnings = " ".join(w.value for w in at.sidebar.warning)
+    # Verify sidebar offline charger indicator and removal of Zero Proxy claim
     sidebar_infos = " ".join(i.value for i in at.sidebar.info)
     sidebar_markdowns = " ".join(m.value for m in at.sidebar.markdown)
 
-    assert "Traffic geometry" in sidebar_warnings or "dlc_traffic.parquet" in sidebar_warnings
     assert "chargers.parquet" in sidebar_infos or "Offline Snapshot" in sidebar_markdowns
     assert "Zero Proxy" not in sidebar_markdowns

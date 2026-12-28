@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import sys
 import warnings
 
 import geopandas as gpd
@@ -11,6 +12,10 @@ import pydeck as pdk
 import requests  # noqa: F401
 import streamlit as st
 from shapely.geometry import shape
+import requests
+from shapely import wkt
+from shapely.geometry import shape
+import streamlit as st
 
 from a11y_controls import (
     render_map_navigation_controls,
@@ -27,6 +32,8 @@ from a11y_helpers import (
     render_viz_summary,
 )
 from data_loader import (
+    DataEnvelope,
+    DataStatus,
     compute_site_metrics,
     load_chargers,
     load_hud_muds,
@@ -43,6 +50,17 @@ from ui_theme import get_pydeck_tooltip_style, inject_accessible_theme
 logger = logging.getLogger(__name__)
 
 warnings.filterwarnings('ignore')
+if not logger.handlers:
+    _stderr_handler = logging.StreamHandler(sys.stderr)
+    _stderr_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logger.addHandler(_stderr_handler)
+logger.setLevel(logging.INFO)
+
+warnings.filterwarnings("ignore")
+
+CACHE_TTL_SECONDS = 3600
+NREL_NEAREST_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1/nearest.json"
+NREL_ALL_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
 
 CACHE_TTL_SECONDS = 3600
 
@@ -105,91 +123,69 @@ def _get_secret(key: str, default: str | None = None) -> str | None:
     except Exception:  # noqa: BLE001
         logger.debug("Streamlit secrets unavailable for %s; falling back to environment", key)
     return os.environ.get(key, default)
+            val = st.secrets[key]
+            if val is not None and str(val).strip():
+                return str(val).strip()
+    except Exception:
+        pass
+    env_val = os.environ.get(key)
+    if env_val is not None and env_val.strip():
+        return env_val.strip()
+    return default
+
+
+def _get_nrel_api_key() -> str | None:
+    """Return configured NREL API key from st.secrets or environment, or None."""
+    val = _get_secret("NREL_API_KEY")
+    if val is None:
+        return None
+    cleaned = str(val).strip()
+    return cleaned if cleaned else None
+
+
+def _is_source_unavailable(status_dict: dict) -> bool:
+    status_val = status_dict.get("status")
+    if status_val == DataStatus.UNAVAILABLE.value:
+        return True
+    return status_dict.get("mode") in ("unavailable", "fallback")
 
 
 def _format_provenance_badge(status: dict) -> str:
-    mode = status.get("mode", "fallback")
-    label = status.get("label", "Unknown")
-    rows = status.get("row_count", 0)
+    status_val = status.get("status")
+    mode = status.get("mode", "unavailable")
+    label = status.get("label", "Unavailable")
+    rows = status.get("row_count", status.get("count", 0))
     refreshed_at = status.get("refreshed_at")
     date_suffix = f" · {str(refreshed_at)[:10]}" if refreshed_at else ""
-    if mode in ("live", "empirical"):
+    if status_val == DataStatus.LIVE.value or mode in ("live", "empirical"):
         return f"🟢 **{label}** ({rows:,} rows{date_suffix})"
-    if mode == "offline_fallback":
+    if status_val == DataStatus.DEGRADED.value or mode == "offline_fallback":
         return f"🟡 **{label}** ({rows:,} rows)"
-    return f"🔴 **{label}** (defaults active)"
+    return f"🔴 **{label}** (unavailable)"
 
-# ---------------------------------------------------------
-# Grid Terminal CSS Styling
-# ---------------------------------------------------------
-st.set_page_config(layout="wide", page_title="EV Grid Command Terminal")
 
-inject_accessible_theme()
-inject_a11y_styles(theme="dark")
+def _load_hud_muds(parquet_path="dlc_hud_muds.parquet", csv_path="dlc_hud_muds.csv"):
+    """Load HUD multi-unit dwellings from Parquet (via LAT/LON) with CSV fallback."""
+    mud_gdf, status = load_hud_muds(parquet_path)
+    if not mud_gdf.empty:
+        return mud_gdf, status.get("detail", f"Loaded {len(mud_gdf)} HUD MUD records from {parquet_path}")
+    try:
+        mud_df = pd.read_csv(csv_path)
+        mud_df = mud_df.copy()
+        mud_df["LAT"] = pd.to_numeric(mud_df["LAT"], errors="coerce")
+        mud_df["LON"] = pd.to_numeric(mud_df["LON"], errors="coerce")
+        mud_df = mud_df.dropna(subset=["LAT", "LON"])
+        if mud_df.empty:
+            return gpd.GeoDataFrame(), f"No valid LAT/LON coordinates in {csv_path}"
+        mud_gdf = gpd.GeoDataFrame(
+            mud_df,
+            geometry=gpd.points_from_xy(mud_df["LON"], mud_df["LAT"]),
+            crs="EPSG:4326",
+        )
+        return mud_gdf, f"Loaded {len(mud_gdf)} HUD MUD records from {csv_path}"
+    except Exception:
+        return gpd.GeoDataFrame(), status.get("detail", "HUD MUD dataset unavailable")
 
-render_heading("EV Grid Command & Empirical Analytics Terminal (DLC Footprint)", level=1, emoji="⚡")
-kpi_live_region = mount_live_region("ev-kpi-status", politeness="polite")
-roi_live_region = mount_live_region("ev-roi-status", politeness="polite")
-alert_live_region = mount_live_region("ev-alert-status", politeness="assertive")
-
-# ---------------------------------------------------------
-# Sidebar Controls & Education
-# ---------------------------------------------------------
-render_heading("Visual Engine Modes", level=2, emoji="🕹️", sidebar=True)
-
-visual_mode = st.sidebar.radio(
-    "3D Telemetry Mapping Mode",
-    ["Spatial Distance (Grid Deficit)", "Provable Transmission Stress Index"],
-    help="Switch between physical distance deficit visualization and the real transmission line distance stress model."
-)
-
-st.sidebar.markdown("---")
-render_heading("Equity & Policy Filters", level=2, emoji="⚖️", sidebar=True)
-j40_filter = st.sidebar.checkbox(
-    "Isolate Justice40 DAC Sites", 
-    value=False, 
-    help="Filter the map to candidate sites located within Disadvantaged Communities."
-)
-
-with st.sidebar.expander("Methodology & Critical Context", expanded=True):
-    render_heading("Map Features: Candidate Gas Stations & Active DCFC Hubs", level=3, visual_level="compact")
-    render_semantic_list([
-        "**Active DC Fast-Charging (DCFC) Hubs:** Existing operational charging anchors with a grid deficit of zero (shown as flat core markers with stroked coverage rings in the map legend).",
-        "**Candidate Gas Station Conversion Sites:** Existing fuel stations evaluated for brownfield EV conversion, possessing paved lanes, canopies, and retail amenities (shown as height-scaled columns reflecting distance deficit or transmission stress).",
-    ])
-
-    render_heading("Why a 2.0 Mile Threshold?", level=3, visual_level="compact")
-    render_semantic_list([
-        "In urban topologies like Allegheny County, a 2-mile spatial gap is a structural barrier. For the 30%+ of residents in multi-unit dwellings (MUDs) who cannot charge at home, driving over 2 miles is infeasible.",
-    ])
-
-    render_heading("Grid Thermal Limits & Make-Ready Upgrades", level=3, visual_level="compact")
-    render_semantic_list([
-        "A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. Sites classified as **Critical Transmission Constraint** require utility Make-Ready upgrades.",
-    ])
-
-    render_heading("Justice40 & IRS Section 30C Tract Verification", level=3, visual_level="compact")
-    render_semantic_list([
-        "**Justice40 Disadvantaged Communities (CEJST v1.0, Nov 2022):** Candidate sites are spatially joined via GeoPandas point-in-polygon against official 2020 Census Tracts mapped to CEJST v1.0 designations (`is_j40_dac`).",
-        "**IRS Section 30C Eligible Tracts (IRS Notice 2024-20 / ANL 30C Portal, 2020 Tracts):** Evaluated independently (`is_30c_eligible`) for Low-Income Community (NMTC) or Non-Urban tract criteria.",
-        "**No Synthetic Fallbacks:** If tract boundaries are missing or a site falls outside verified coverage, eligibility is marked *Unverified* and Section 30C credit estimates are forced to `$0`.",
-    ])
-
-    render_heading("Empirical Data Integration & Live Provenance", level=3, visual_level="compact")
-    render_semantic_list([
-        "**PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties.",
-        "**HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand.",
-        "**NREL/NLR DCFC Network (`chargers.parquet` fallback):** Queries live PA DCFC hubs with automatic fallback to the bundled offline snapshot when unreachable.",
-        "**Supabase PostGIS Transmission:** Calculates physical distances to high-voltage transmission lines.",
-        "**Section 30C Planning Estimates:** Credit calculations are planning estimates based on published IRS census-tract guidance (`IRS Notice 2024-20`) and do **not** constitute formal tax or legal advice.",
-    ])
-    provenance_sidebar_placeholder = st.empty()
-
-st.sidebar.markdown("---")
-render_heading("Spatial Parameters", level=2, emoji="📐", sidebar=True)
-show_arcs = st.sidebar.checkbox("Render Kinetic Deficit Arcs", value=True)
-camera_pitch = st.sidebar.slider("Camera Pitch", min_value=30, max_value=60, value=52, step=1)
-camera_bearing = st.sidebar.slider("Camera Rotation", min_value=-180, max_value=180, value=-22, step=2)
 
 # ---------------------------------------------------------
 # Live Data Fetch & Empirical Processing Pipeline
@@ -201,18 +197,43 @@ def _get_nrel_api_key():
         cleaned = str(val).strip()
         if cleaned:
             return cleaned
+def _load_traffic(parquet_path="dlc_traffic.parquet", csv_path="dlc_traffic.csv"):
+    """Load PennDOT traffic GeoParquet when geometry is present, else return empty GeoDataFrame."""
+    traffic_gdf, status = load_traffic(parquet_path)
+    if not traffic_gdf.empty:
+        return traffic_gdf, status.get("detail", f"Loaded {len(traffic_gdf)} PennDOT roadway segments")
+    try:
+        traffic_df = pd.read_csv(csv_path)
+        if "geometry" in traffic_df.columns:
+            traffic_gdf = gpd.GeoDataFrame(
+                traffic_df,
+                geometry=traffic_df["geometry"].apply(wkt.loads),
+                crs="EPSG:4326",
+            )
+            if not traffic_gdf.empty:
+                return traffic_gdf, f"Loaded {len(traffic_gdf)} PennDOT roadway segments from {csv_path}"
+    except Exception:
+        pass
+    return gpd.GeoDataFrame(), status.get("detail", f"Traffic geometry unavailable in {parquet_path}")
 
-    env_val = os.environ.get("NREL_API_KEY")
-    if env_val is not None:
-        cleaned = env_val.strip()
-        if cleaned:
-            return cleaned
 
-    return None
+def format_traffic_display(selected_site, traffic_status):
+    """Format AADT and truck mix display strings for the site dossier."""
+    is_unavailable = _is_source_unavailable(traffic_status) or traffic_status.get("is_fallback", False)
+    aadt_val = selected_site.get("aadt_index") if selected_site else None
+    trk_val = selected_site.get("trk_pct") if selected_site else None
 
+    if is_unavailable or aadt_val is None or pd.isna(aadt_val):
+        aadt_text = "Unavailable (Traffic geometry unavailable)"
+    else:
+        aadt_text = f"{int(aadt_val):,} vehicles/day"
 
-NREL_NEAREST_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1/nearest.json"
-NREL_ALL_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
+    if is_unavailable or trk_val is None or pd.isna(trk_val):
+        trk_text = "Unavailable (Traffic geometry unavailable)"
+    else:
+        trk_text = f"{float(trk_val):.1f}%"
+
+    return aadt_text, trk_text
 
 
 def compute_footprint_search_circle(county_boundaries, buffer_miles=5.0):
@@ -292,12 +313,167 @@ def build_nrel_request(api_key, county_boundaries, buffer_miles=5.0):
     }
 
 
+def _default_unavailable_status(source_name: str) -> dict:
+    return DataEnvelope(
+        status=DataStatus.UNAVAILABLE,
+        data=None,
+        message=f"{source_name} is currently unavailable.",
+        source="missing",
+        mode="unavailable",
+        label="Unavailable",
+        source_name=source_name,
+        refreshed_at=None,
+        row_count=0,
+        warning=None,
+    ).to_status_dict()
+
+
+def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.DataFrame]]:
+    """Query Supabase PostGIS for transmission lines and wrap result in a typed DataEnvelope."""
+    empty_gdf = gpd.GeoDataFrame(columns=["voltage", "geometry"], crs="EPSG:4326")
+    empty_df = pd.DataFrame()
+    redacted_msg = (
+        "Transmission line data is temporarily unavailable. "
+        "Transmission distance and stress metrics will display as Unavailable."
+    )
+    db_url = _get_secret("DATABASE_URL")
+    if not db_url:
+        logger.warning("Supabase transmission query failed: database URL not configured")
+        return DataEnvelope(
+            status=DataStatus.UNAVAILABLE,
+            data=(empty_gdf, empty_df),
+            message=redacted_msg,
+            source="missing",
+            mode="unavailable",
+            label="Unavailable",
+            source_name="Supabase PostGIS Transmission Lines",
+            refreshed_at=None,
+            row_count=0,
+            warning=redacted_msg,
+        )
+
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=5)
+        try:
+            trans_query = """
+            SELECT COALESCE("VOLTAGE", 0) AS voltage,
+                   ST_AsGeoJSON(ST_Intersection(geometry, ST_MakeEnvelope(-81.0, 39.8, -79.0, 41.5, 4326))) AS geojson
+            FROM transmission_lines
+            WHERE ST_Intersects(geometry, ST_MakeEnvelope(-81.0, 39.8, -79.0, 41.5, 4326));
+            """
+            cur = conn.cursor()
+            try:
+                cur.execute(trans_query)
+                rows = cur.fetchall()
+            finally:
+                cur.close()
+        finally:
+            conn.close()
+
+        paths = []
+        trans_geoms = []
+        voltages = []
+        for row in rows:
+            v = row[0]
+            geojson_str = row[1]
+            if geojson_str:
+                geom_dict = json.loads(geojson_str)
+                coords = geom_dict.get("coordinates", [])
+                shp = shape(geom_dict)
+                if not shp.is_empty:
+                    trans_geoms.append(shp)
+                    voltages.append(v)
+                    if geom_dict.get("type") == "LineString":
+                        clean_coords = [
+                            [pt[0], pt[1]]
+                            for pt in coords
+                            if len(pt) >= 2 and -81.0 <= pt[0] <= -79.0 and 39.8 <= pt[1] <= 41.5
+                        ]
+                        if len(clean_coords) >= 2:
+                            paths.append({"path": clean_coords, "voltage": v})
+                    elif geom_dict.get("type") == "MultiLineString":
+                        for line_coords in coords:
+                            clean_line_coords = [
+                                [pt[0], pt[1]]
+                                for pt in line_coords
+                                if len(pt) >= 2 and -81.0 <= pt[0] <= -79.0 and 39.8 <= pt[1] <= 41.5
+                            ]
+                            if len(clean_line_coords) >= 2:
+                                paths.append({"path": clean_line_coords, "voltage": v})
+
+        trans_df = pd.DataFrame(paths)
+        if not trans_df.empty:
+            def get_voltage_color(val):
+                if val >= 500:
+                    return [255, 107, 158, 240]
+                if val >= 230:
+                    return [245, 166, 35, 235]
+                return [86, 180, 233, 230]
+
+            def get_voltage_width(val):
+                if val >= 500:
+                    return 7.0
+                if val >= 230:
+                    return 4.5
+                return 2.5
+
+            trans_df["color"] = trans_df["voltage"].apply(get_voltage_color)
+            trans_df["width"] = trans_df["voltage"].apply(get_voltage_width)
+
+        if trans_geoms:
+            transmission_gdf = gpd.GeoDataFrame({"voltage": voltages}, geometry=trans_geoms, crs="EPSG:4326")
+            return DataEnvelope(
+                status=DataStatus.LIVE,
+                data=(transmission_gdf, trans_df),
+                message="Live PostGIS transmission line geometries.",
+                source="live",
+                mode="live",
+                label="PostGIS Live",
+                source_name="Supabase PostGIS Transmission Lines",
+                refreshed_at=None,
+                row_count=int(len(transmission_gdf)),
+                warning=None,
+            )
+
+        empty_msg = "Supabase PostGIS returned zero transmission lines; transmission stress metrics are Unavailable."
+        return DataEnvelope(
+            status=DataStatus.UNAVAILABLE,
+            data=(empty_gdf, empty_df),
+            message=empty_msg,
+            source="missing",
+            mode="unavailable",
+            label="Unavailable",
+            source_name="Supabase PostGIS Transmission Lines",
+            refreshed_at=None,
+            row_count=0,
+            warning=empty_msg,
+        )
+    except Exception:
+        logger.warning("Supabase transmission query failed", exc_info=True)
+        return DataEnvelope(
+            status=DataStatus.UNAVAILABLE,
+            data=(empty_gdf, empty_df),
+            message=redacted_msg,
+            source="missing",
+            mode="unavailable",
+            label="Unavailable",
+            source_name="Supabase PostGIS Transmission Lines",
+            refreshed_at=None,
+            row_count=0,
+            warning=redacted_msg,
+        )
+
+
 @st.cache_data(ttl=3600)
 def load_data():
     manifest = load_manifest("data_manifest.json")
     provenance = {
         "manifest": manifest,
         "warnings": [],
+        "chargers": _default_unavailable_status("NREL AFDC DCFC Network"),
+        "transmission": _default_unavailable_status("Supabase PostGIS Transmission Lines"),
+        "traffic": _default_unavailable_status("PennDOT Roadway Traffic Volumes"),
+        "hud_muds": _default_unavailable_status("HUD Multifamily Assisted Properties"),
     }
     if manifest.get("warning"):
         provenance["warnings"].append(manifest["warning"])
@@ -309,7 +485,12 @@ def load_data():
     except Exception:
         logger.exception("Failed to load county boundaries dataset")
         provenance["fatal_error"] = "Unable to load county boundary data. Please try again later."
+        logger.error("Failed to load county boundaries dataset", exc_info=True)
+        msg = "Unable to load county boundary data. Click Retry Data Load to try again."
+        provenance["fatal_error"] = msg
+        provenance["error"] = msg
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), provenance
+
     try:
         gas_stations_gdf = gpd.read_parquet("gas_stations.parquet")
         if gas_stations_gdf.crs is None:
@@ -317,17 +498,24 @@ def load_data():
     except Exception:
         logger.exception("Failed to load gas stations dataset")
         provenance["fatal_error"] = "Unable to load candidate site data. Please try again later."
+        logger.error("Failed to load gas stations dataset", exc_info=True)
+        msg = "Unable to load candidate site data. Click Retry Data Load to try again."
+        provenance["fatal_error"] = msg
+        provenance["error"] = msg
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), provenance
 
     # 1. Fetch NREL Chargers with automatic bundled chargers.parquet offline fallback
     api_key = _get_nrel_api_key()
     nlr_url, nlr_params = build_nrel_request(api_key or "", county_boundaries)
     nlr_params.pop("api_key", None)
+    http_session = requests.Session()
+    http_session.trust_env = False
     local_chargers_gdf, chargers_status = load_chargers(
         county_boundaries=county_boundaries,
         api_key=api_key,
         fallback_path="chargers.parquet",
         manifest=manifest,
+        session=http_session,
         nlr_url=nlr_url,
         nlr_params=nlr_params,
         nlr_headers={"X-Api-Key": api_key} if api_key else None,
@@ -438,6 +626,14 @@ def load_data():
     # 3. Load PennDOT Traffic & HUD MUD Datasets with Explicit Provenance Flags
     provenance["transmission"] = _enrich_dataset_status(provenance["transmission"])
 
+    trans_envelope = _load_transmission_envelope()
+    transmission_gdf, trans_df = trans_envelope.data
+    trans_status = trans_envelope.to_status_dict()
+    provenance["transmission"] = trans_status
+    if trans_status.get("warning"):
+        provenance["warnings"].append(trans_status["warning"])
+
+    # 3. Load PennDOT Traffic & HUD MUD Datasets with Explicit Status Envelopes
     traffic_gdf, traffic_status = load_traffic("dlc_traffic.parquet", manifest=manifest)
     provenance["traffic"] = _enrich_dataset_status(traffic_status)
     if traffic_status.get("warning"):
@@ -466,6 +662,92 @@ def load_data():
 
     return candidate_df, chargers_final_df, trans_df, provenance
 
+
+def _clear_j40_filter():
+    st.session_state["j40_filter"] = False
+
+
+def _retry_data_load():
+    load_data.clear()
+    st.cache_data.clear()
+
+
+# ---------------------------------------------------------
+# Grid Terminal CSS Styling
+# ---------------------------------------------------------
+st.set_page_config(layout="wide", page_title="EV Grid Command Terminal")
+
+inject_accessible_theme()
+inject_a11y_styles(theme="dark")
+
+render_heading("EV Grid Command & Empirical Analytics Terminal (DLC Footprint)", level=1, emoji="⚡")
+kpi_live_region = mount_live_region("ev-kpi-status", politeness="polite")
+roi_live_region = mount_live_region("ev-roi-status", politeness="polite")
+alert_live_region = mount_live_region("ev-alert-status", politeness="assertive")
+
+# ---------------------------------------------------------
+# Sidebar Controls & Education
+# ---------------------------------------------------------
+render_heading("Visual Engine Modes", level=2, emoji="🕹️", sidebar=True)
+
+visual_mode = st.sidebar.radio(
+    "3D Telemetry Mapping Mode",
+    ["Spatial Distance (Grid Deficit)", "Provable Transmission Stress Index"],
+    help="Switch between physical distance deficit visualization and the real transmission line distance stress model.",
+)
+
+st.sidebar.markdown("---")
+render_heading("Equity & Policy Filters", level=2, emoji="⚖️", sidebar=True)
+j40_filter = st.sidebar.checkbox(
+    "Isolate Justice40 DAC Sites",
+    value=False,
+    key="j40_filter",
+    help="Filter the map to candidate sites located within Disadvantaged Communities.",
+)
+
+with st.sidebar.expander("Methodology & Critical Context", expanded=True):
+    render_heading("Map Features: Candidate Gas Stations & Active DCFC Hubs", level=3, visual_level="compact")
+    render_semantic_list([
+        "**Active DC Fast-Charging (DCFC) Hubs:** Existing operational charging anchors with a grid deficit of zero (shown as flat core markers with stroked coverage rings in the map legend).",
+        "**Candidate Gas Station Conversion Sites:** Existing fuel stations evaluated for brownfield EV conversion, possessing paved lanes, canopies, and retail amenities (shown as height-scaled columns reflecting distance deficit or transmission stress).",
+    ])
+
+    render_heading("Why a 2.0 Mile Threshold?", level=3, visual_level="compact")
+    render_semantic_list([
+        "In urban topologies like Allegheny County, a 2-mile spatial gap is a structural barrier. For the 30%+ of residents in multi-unit dwellings (MUDs) who cannot charge at home, driving over 2 miles is infeasible.",
+    ])
+
+    render_heading("Grid Thermal Limits & Make-Ready Upgrades", level=3, visual_level="compact")
+    render_semantic_list([
+        "A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. Sites classified as **Critical Transmission Constraint** require utility Make-Ready upgrades.",
+    ])
+
+    render_heading("Justice40 & IRS Section 30C Tract Verification", level=3, visual_level="compact")
+    render_semantic_list([
+        "**Justice40 Disadvantaged Communities (CEJST v1.0, Nov 2022):** Candidate sites are spatially joined via GeoPandas point-in-polygon against official 2020 Census Tracts mapped to CEJST v1.0 designations (`is_j40_dac`).",
+        "**IRS Section 30C Eligible Tracts (IRS Notice 2024-20 / ANL 30C Portal, 2020 Tracts):** Evaluated independently (`is_30c_eligible`) for Low-Income Community (NMTC) or Non-Urban tract criteria.",
+        "**No Synthetic Fallbacks:** If tract boundaries are missing or a site falls outside verified coverage, eligibility is marked *Unverified* and Section 30C credit estimates are forced to `$0`.",
+    ])
+
+    render_heading("Empirical Data Integration & Live Provenance", level=3, visual_level="compact")
+    render_semantic_list([
+        "**PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties; renders *Unavailable* if missing.",
+        "**HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand; renders *Unavailable* if missing.",
+        "**NREL/NLR DCFC Network (`chargers.parquet` fallback):** Queries live PA DCFC hubs with automatic fallback to the bundled offline snapshot when unreachable.",
+        "**Supabase PostGIS Transmission:** Calculates physical distances to high-voltage transmission lines; marks transmission stress incomplete when offline.",
+        "**Section 30C Planning Estimates:** Credit calculations are planning estimates based on published IRS census-tract guidance (`IRS Notice 2024-20`) and do **not** constitute formal tax or legal advice.",
+    ])
+    provenance_sidebar_placeholder = st.empty()
+
+st.sidebar.markdown("---")
+render_heading("Spatial Parameters", level=2, emoji="📐", sidebar=True)
+show_arcs = st.sidebar.checkbox("Render Kinetic Deficit Arcs", value=True)
+camera_pitch = st.sidebar.slider("Camera Pitch", min_value=30, max_value=60, value=52, step=1)
+camera_bearing = st.sidebar.slider("Camera Rotation", min_value=-180, max_value=180, value=-22, step=2)
+
+# ---------------------------------------------------------
+# Load Datasets & Render Status Banners
+# ---------------------------------------------------------
 with st.spinner("Loading empirical PennDOT traffic data, HUD MUD records, verified census tracts, and Supabase grid telemetry..."):
     candidate_df, chargers_df, trans_df, provenance = load_data()
 
@@ -475,18 +757,21 @@ if provenance.get("fatal_error"):
         "Verify that the bundled geospatial datasets are present in the repository root "
         "(see README.md for setup instructions), then click **Retry Data Load**."
     )
-    if st.button("Retry Data Load", key="retry_fatal_data_load"):
-        st.cache_data.clear()
-        st.rerun()
+    st.button("🔄 Retry Data Load", on_click=_retry_data_load, key="retry_fatal_data_load")
 
 for warning_msg in provenance.get("tract_warnings", []):
     st.warning(f"⚠️ **Census-Tract Verification Warning:** {warning_msg}")
 
-traffic_prov = provenance.get("traffic", {"mode": "fallback", "label": "Fallback Constant"})
-hud_prov = provenance.get("hud_muds", {"mode": "fallback", "label": "Fallback Constant"})
-chargers_prov = provenance.get("chargers", {"mode": "fallback", "label": "Fallback Constant"})
-trans_prov = provenance.get("transmission", {"mode": "fallback", "label": "Fallback Constant"})
+traffic_prov = provenance.get("traffic", _default_unavailable_status("PennDOT Roadway Traffic Volumes"))
+hud_prov = provenance.get("hud_muds", _default_unavailable_status("HUD Multifamily Assisted Properties"))
+chargers_prov = provenance.get("chargers", _default_unavailable_status("NREL AFDC DCFC Network"))
+trans_prov = provenance.get("transmission", _default_unavailable_status("Supabase PostGIS Transmission Lines"))
 manifest_meta = provenance.get("manifest", {})
+
+traffic_unavailable = _is_source_unavailable(traffic_prov)
+hud_unavailable = _is_source_unavailable(hud_prov)
+chargers_unavailable = _is_source_unavailable(chargers_prov)
+trans_unavailable = _is_source_unavailable(trans_prov)
 
 # Render dataset provenance & freshness inside the sidebar methodology expander
 with provenance_sidebar_placeholder.container():
@@ -502,18 +787,56 @@ with provenance_sidebar_placeholder.container():
     st.markdown(f"* **DCFC Chargers:** {_format_provenance_badge(chargers_prov)}")
     st.markdown(f"* **Transmission:** {_format_provenance_badge(trans_prov)}")
 
+if chargers_prov.get("source") == "bundled_fallback":
+    st.sidebar.info(
+        f"NREL API offline fallback active. Using bundled offline snapshot `chargers.parquet` "
+        f"({chargers_prov.get('row_count', 0)} stations)."
+    )
+
 if provenance.get("warnings"):
     for warn_msg in provenance.get("warnings", []):
         st.sidebar.warning(f"⚠️ {warn_msg}")
     st.sidebar.caption(
         "Setup hint: Configure optional API and PostGIS credentials locally (see README.md) to enable live telemetry."
     )
-    if st.sidebar.button("Retry Live Feeds", key="retry_live_feeds", use_container_width=True):
-        st.cache_data.clear()
-        st.rerun()
 
+unavailable_sources = [
+    name
+    for name, is_unavail in [
+        ("PennDOT Traffic", traffic_unavailable),
+        ("HUD MUDs", hud_unavailable),
+        ("NREL/DCFC Chargers", chargers_unavailable),
+        ("PostGIS Transmission Lines", trans_unavailable),
+    ]
+    if is_unavail
+]
+if unavailable_sources and not provenance.get("fatal_error"):
+    st.warning(
+        f"⚠️ **Degraded Data Sources ({', '.join(unavailable_sources)}):** "
+        "One or more upstream datasets are currently unavailable. Affected metrics are marked as "
+        "`Unavailable` or incomplete rather than substituted with placeholder constants."
+    )
+if (unavailable_sources or provenance.get("warnings")) and not provenance.get("fatal_error"):
+    st.sidebar.button(
+        "🔄 Retry Data Load",
+        on_click=_retry_data_load,
+        key="retry_sidebar_data_load",
+        use_container_width=True,
+    )
+
+j40_emptied = False
 if j40_filter and not candidate_df.empty:
-    candidate_df = candidate_df[candidate_df["is_j40_dac"] == True]
+    candidate_df = candidate_df[candidate_df["is_j40_dac"] == True].copy()  # noqa: E712
+    if candidate_df.empty:
+        j40_emptied = True
+
+if j40_emptied:
+    st.warning(
+        "⚖️ **No Candidate Sites Match the Justice40 DAC Filter:** "
+        "Zero candidate conversion sites qualify under the active Justice40 DAC filter. "
+        "Clear the filter to restore all candidate sites."
+    )
+    st.button("Clear Justice40 Filter", on_click=_clear_j40_filter, key="clear_j40_filter_btn")
 
 # ---------------------------------------------------------
 # Dynamic Mode Physics & Layer Preparation
@@ -521,68 +844,149 @@ if j40_filter and not candidate_df.empty:
 is_composite_mode = "Stress" in visual_mode
 
 if is_composite_mode:
-    st.markdown("Extruding candidate sites based on **Provable Transmission Stress Index** derived from real Supabase PostGIS transmission line distances.")
+    if trans_unavailable:
+        st.markdown(
+            "Transmission line data is **Unavailable** — composite transmission stress metrics are incomplete."
+        )
+    else:
+        st.markdown(
+            "Extruding candidate sites based on **Provable Transmission Stress Index** "
+            "derived from real Supabase PostGIS transmission line distances."
+        )
     if not candidate_df.empty:
-        candidate_df["elevation"] = (candidate_df["trans_dist_miles"] * 80).clip(40, 400)
+        candidate_df = candidate_df.copy()
+        candidate_df["elevation"] = (candidate_df["trans_dist_miles"] * 80).clip(40, 400).fillna(60.0)
+
         def evaluate_composite(row):
             score = row["real_grid_stress"]
             trans = row["trans_dist_miles"]
-            if score >= 80.0 or trans > 2.0: 
-                return pd.Series(["Critical Transmission Constraint", [255, 107, 158, 255], [255, 107, 158, 210]])
-            elif score >= 65.0: 
-                return pd.Series(["Moderate Upgrade Needed", [245, 166, 35, 245], [245, 166, 35, 205]])
-            else: 
-                return pd.Series(["Prime Interconnection", [86, 180, 233, 235], [86, 180, 233, 200]])
+            if pd.isna(score) or pd.isna(trans):
+                return pd.Series([
+                    "Stress Unavailable (Transmission Offline)",
+                    [139, 148, 158, 210],
+                    [139, 148, 158, 150],
+                ])
+            if score >= 80.0 or trans > 2.0:
+                return pd.Series([
+                    "Critical Transmission Constraint",
+                    [255, 107, 158, 255],
+                    [255, 107, 158, 210],
+                ])
+            if score >= 65.0:
+                return pd.Series([
+                    "Moderate Upgrade Needed",
+                    [245, 166, 35, 245],
+                    [245, 166, 35, 205],
+                ])
+            return pd.Series([
+                "Prime Interconnection",
+                [86, 180, 233, 235],
+                [86, 180, 233, 200],
+            ])
+
         candidate_df[["status", "pillar_color", "arc_color"]] = candidate_df.apply(evaluate_composite, axis=1)
     metric_label = "Critical Transmission Nodes (Stress > 80)"
-    metric_val = len(candidate_df[candidate_df["real_grid_stress"] >= 80.0]) if not candidate_df.empty else 0
+    if trans_unavailable:
+        metric_val = None
+    else:
+        metric_val = (
+            int((candidate_df["real_grid_stress"] >= 80.0).sum())
+            if not candidate_df.empty
+            else 0
+        )
 else:
-    st.markdown("Extruding candidate brownfield sites into **height-scaled deficit columns** based on radial distance to nearest active DCFC hub.")
+    if chargers_unavailable:
+        st.markdown(
+            "Active DCFC charger data is **Unavailable** — spatial deficit distances are incomplete."
+        )
+    else:
+        st.markdown(
+            "Extruding candidate brownfield sites into **height-scaled deficit columns** "
+            "based on radial distance to nearest active DCFC hub."
+        )
     if not candidate_df.empty:
-        candidate_df["elevation"] = (candidate_df["dist_miles"] * 80).clip(40, 400)
+        candidate_df = candidate_df.copy()
+        candidate_df["elevation"] = (candidate_df["dist_miles"] * 80).clip(40, 400).fillna(60.0)
+
         def evaluate_distance(row):
             dist = row["dist_miles"]
-            if dist >= 2.0: return pd.Series(["EV Desert (>2.0 mi)", [255, 107, 158, 255], [255, 107, 158, 210]])
-            elif dist >= 1.0: return pd.Series(["Moderate Gap (1.0-2.0 mi)", [245, 166, 35, 245], [245, 166, 35, 205]])
-            else: return pd.Series(["Well-Served (<1.0 mi)", [86, 180, 233, 235], [86, 180, 233, 200]])
+            if pd.isna(dist):
+                return pd.Series([
+                    "Deficit Unavailable (Chargers Offline)",
+                    [139, 148, 158, 210],
+                    [139, 148, 158, 150],
+                ])
+            if dist >= 2.0:
+                return pd.Series(["EV Desert (>2.0 mi)", [255, 107, 158, 255], [255, 107, 158, 210]])
+            if dist >= 1.0:
+                return pd.Series(["Moderate Gap (1.0-2.0 mi)", [245, 166, 35, 245], [245, 166, 35, 205]])
+            return pd.Series(["Well-Served (<1.0 mi)", [86, 180, 233, 235], [86, 180, 233, 200]])
+
         candidate_df[["status", "pillar_color", "arc_color"]] = candidate_df.apply(evaluate_distance, axis=1)
     metric_label = "Critical EV Deserts (>2.0 mi)"
-    metric_val = len(candidate_df[candidate_df["dist_miles"] >= 2.0]) if not candidate_df.empty else 0
+    if chargers_unavailable:
+        metric_val = None
+    else:
+        metric_val = (
+            int((candidate_df["dist_miles"] >= 2.0).sum())
+            if not candidate_df.empty
+            else 0
+        )
 
 if not candidate_df.empty:
-    candidate_df["arc_target_color"] = [[86, 227, 159, 210]] * len(candidate_df) 
+    candidate_df["arc_target_color"] = [[86, 227, 159, 210]] * len(candidate_df)
 
 if not chargers_df.empty:
-    chargers_df["color_core"] = chargers_df.apply(lambda x: [86, 227, 159, 255], axis=1) 
-    chargers_df["color_halo"] = chargers_df.apply(lambda x: [86, 227, 159, 200], axis=1)  
+    chargers_df = chargers_df.copy()
+    chargers_df["color_core"] = chargers_df.apply(lambda _: [86, 227, 159, 255], axis=1)
+    chargers_df["color_halo"] = chargers_df.apply(lambda _: [86, 227, 159, 200], axis=1)
 
 # ---------------------------------------------------------
 # Executive KPI Metrics
 # ---------------------------------------------------------
 col1, col2, col3, col4, col5 = st.columns(5)
-j40_eligible_count = len(candidate_df[candidate_df['is_j40_dac'] == True]) if not candidate_df.empty else 0
-irs_30c_eligible_count = len(candidate_df[candidate_df['is_30c_eligible'] == True]) if not candidate_df.empty else 0
-avg_aadt_val = int(candidate_df['aadt_index'].mean()) if not candidate_df.empty else 0
+j40_eligible_count = (
+    int((candidate_df["is_j40_dac"] == True).sum()) if not candidate_df.empty else 0  # noqa: E712
+)
+irs_30c_eligible_count = (
+    int((candidate_df["is_30c_eligible"] == True).sum()) if not candidate_df.empty else 0  # noqa: E712
+)
+valid_aadt = (
+    candidate_df["aadt_index"].dropna()
+    if not candidate_df.empty and "aadt_index" in candidate_df.columns
+    else pd.Series(dtype=float)
+)
+avg_aadt_val = int(valid_aadt.mean()) if (not traffic_unavailable and not valid_aadt.empty) else None
+
 col1.metric("Total Candidate Sites", f"{len(candidate_df):,}")
-col2.metric(metric_label, f"{metric_val:,}", delta_color="inverse")
+col2.metric(
+    metric_label,
+    "Unavailable" if metric_val is None else f"{metric_val:,}",
+    delta="Incomplete (source unavailable)" if metric_val is None else None,
+    delta_color="off" if metric_val is None else "inverse",
+)
 col3.metric("Justice40 DAC Sites (CEJST)", f"{j40_eligible_count:,}")
 col4.metric("IRS 30C Eligible Sites", f"{irs_30c_eligible_count:,}")
-aadt_label = (
-    "Avg PennDOT AADT"
-    if traffic_prov.get("mode") == "empirical"
-    else "Avg AADT (Fallback Constant)"
-)
-aadt_delta = (
-    f"{traffic_prov.get('label')} ({str(traffic_prov.get('refreshed_at'))[:10]})"
-    if traffic_prov.get("mode") == "empirical" and traffic_prov.get("refreshed_at")
-    else traffic_prov.get("label", "Fallback Constant")
-)
-col5.metric(
-    aadt_label,
-    f"{avg_aadt_val:,}",
-    delta=aadt_delta,
-    delta_color="off",
-)
+
+if traffic_unavailable or avg_aadt_val is None:
+    col5.metric(
+        "Avg PennDOT AADT",
+        "Unavailable",
+        delta="Traffic data unavailable",
+        delta_color="off",
+    )
+else:
+    aadt_delta = (
+        f"{traffic_prov.get('label')} ({str(traffic_prov.get('refreshed_at'))[:10]})"
+        if traffic_prov.get("refreshed_at")
+        else traffic_prov.get("label", "PennDOT Empirical")
+    )
+    col5.metric(
+        "Avg PennDOT AADT",
+        f"{avg_aadt_val:,}",
+        delta=aadt_delta,
+        delta_color="off",
+    )
 
 st.caption(
     f"Data Provenance — Traffic: **{traffic_prov.get('label')}** | "
@@ -597,11 +1001,13 @@ if candidate_df.empty:
 else:
     alert_live_region.clear()
     j40_note = ", Justice40 filter active" if j40_filter else ""
+    aadt_summary = f"{avg_aadt_val:,}" if avg_aadt_val is not None else "Unavailable"
+    metric_summary = f"{metric_val:,}" if metric_val is not None else "Unavailable"
     kpi_live_region.announce(
         f"KPI summary updated ({visual_mode}{j40_note}): "
-        f"{len(candidate_df):,} candidate sites, {metric_val:,} {metric_label.lower()}, "
+        f"{len(candidate_df):,} candidate sites, {metric_summary} {metric_label.lower()}, "
         f"{j40_eligible_count:,} Justice40 DAC, {irs_30c_eligible_count:,} IRS 30C eligible, "
-        f"average AADT {avg_aadt_val:,}."
+        f"average AADT {aadt_summary}."
     )
 
 # ---------------------------------------------------------
@@ -610,47 +1016,55 @@ else:
 layers = []
 
 if not trans_df.empty:
-    layers.append(pdk.Layer(
-        "PathLayer",
-        id="transmission_lines_layer",
-        data=trans_df,
-        get_path="path",
-        get_color="color",
-        width_units="pixels",
-        width_scale=1,
-        width_min_pixels=2,
-        get_width="width",
-        pickable=False,
-    ))
+    layers.append(
+        pdk.Layer(
+            "PathLayer",
+            id="transmission_lines_layer",
+            data=trans_df,
+            get_path="path",
+            get_color="color",
+            width_units="pixels",
+            width_scale=1,
+            width_min_pixels=2,
+            get_width="width",
+            pickable=False,
+        )
+    )
 
 if show_arcs and not candidate_df.empty:
-    layers.append(pdk.Layer(
-        "ArcLayer",
-        id="kinetic_arcs",
-        data=candidate_df,
-        get_source_position=["source_lon", "source_lat"],
-        get_target_position=["target_lon", "target_lat"],
-        get_source_color="arc_color",
-        get_target_color="arc_target_color",
-        get_width=2.5,
-        get_tilt=12,
-        pickable=False,
-    ))
+    arc_df = candidate_df.dropna(subset=["target_lon", "target_lat"])
+    if not arc_df.empty:
+        layers.append(
+            pdk.Layer(
+                "ArcLayer",
+                id="kinetic_arcs",
+                data=arc_df,
+                get_source_position=["source_lon", "source_lat"],
+                get_target_position=["target_lon", "target_lat"],
+                get_source_color="arc_color",
+                get_target_color="arc_target_color",
+                get_width=2.5,
+                get_tilt=12,
+                pickable=False,
+            )
+        )
 
 if not candidate_df.empty:
-    layers.append(pdk.Layer(
-        "ColumnLayer",
-        id="candidate_sites",
-        data=candidate_df,
-        get_position=["source_lon", "source_lat"],
-        get_elevation="elevation",
-        elevation_scale=1,
-        radius=130,
-        get_fill_color="pillar_color",
-        extruded=True,
-        pickable=True,
-        auto_highlight=True,
-    ))
+    layers.append(
+        pdk.Layer(
+            "ColumnLayer",
+            id="candidate_sites",
+            data=candidate_df,
+            get_position=["source_lon", "source_lat"],
+            get_elevation="elevation",
+            elevation_scale=1,
+            radius=130,
+            get_fill_color="pillar_color",
+            extruded=True,
+            pickable=True,
+            auto_highlight=True,
+        )
+    )
 
 if not chargers_df.empty:
     layers.extend([
@@ -679,7 +1093,7 @@ if not chargers_df.empty:
             extruded=True,
             pickable=True,
             auto_highlight=True,
-        )
+        ),
     ])
 
 default_lat = float(candidate_df["source_lat"].mean()) if not candidate_df.empty else 40.4406
@@ -702,7 +1116,7 @@ view_state = pdk.ViewState(
     longitude=map_lon,
     zoom=map_zoom,
     pitch=camera_pitch,
-    bearing=camera_bearing
+    bearing=camera_bearing,
 )
 
 tooltip = {
@@ -722,7 +1136,7 @@ r = pdk.Deck(
     map_style="dark",
     layers=layers,
     initial_view_state=view_state,
-    tooltip=tooltip
+    tooltip=tooltip,
 )
 
 # Explicit On-Screen Map Legend (Color + Width / Height / Marker Type)
@@ -741,12 +1155,14 @@ else:
 
 site_legend_html = "".join(
     f"<div style='display:flex;align-items:center;gap:8px;margin:4px 0;'>"
-    f"<span style='display:inline-block;width:14px;height:14px;background:{hex_c};border:1px solid #f0f6fc;border-radius:2px;flex-shrink:0;'></span>"
+    f"<span style='display:inline-block;width:14px;height:14px;background:{hex_c};"
+    f"border:1px solid #f0f6fc;border-radius:2px;flex-shrink:0;'></span>"
     f"<span>{label}</span></div>"
     for hex_c, label in site_legend_items
 )
 
-st.markdown(f"""
+st.markdown(
+    f"""
 <div role="region" aria-label="Map Legend" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px 16px;margin-bottom:10px;color:#f0f6fc;font-size:0.8125rem;">
   <div style="font-weight:700;margin-bottom:8px;letter-spacing:0.4px;">Map Legend — Encodings by Color, Line Width &amp; Marker Type</div>
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;">
@@ -767,37 +1183,55 @@ st.markdown(f"""
     </div>
   </div>
 </div>
-""", unsafe_allow_html=True)
+""",
+    unsafe_allow_html=True,
+)
 
-map_selection = st.pydeck_chart(r, width="stretch", height=600, on_select="rerun", selection_mode="single-object", key="ev_grid_map")
+map_selection = st.pydeck_chart(
+    r,
+    width="stretch",
+    height=600,
+    on_select="rerun",
+    selection_mode="single-object",
+    key="ev_grid_map",
+)
 
 # ---------------------------------------------------------
 # Accessible Visualization Summary & Companion Data Tables
 # ---------------------------------------------------------
-j40_count = int((candidate_df["is_j40_dac"] == True).sum()) if not candidate_df.empty else 0
-irs_30c_count = int((candidate_df["is_30c_eligible"] == True).sum()) if not candidate_df.empty else 0
-avg_aadt = int(candidate_df["aadt_index"].mean()) if not candidate_df.empty else 0
 if not candidate_df.empty:
     if is_composite_mode:
-        top_row = candidate_df.sort_values("real_grid_stress", ascending=False).iloc[0]
-        top_highlight = (
-            f"Highest transmission stress site: {top_row['site_title']} "
-            f"(stress {top_row['real_grid_stress']}, transmission gap {top_row['trans_dist_miles']} mi)."
-        )
+        valid_stress = candidate_df.dropna(subset=["real_grid_stress"])
+        if not valid_stress.empty:
+            top_row = valid_stress.sort_values("real_grid_stress", ascending=False).iloc[0]
+            top_highlight = (
+                f"Highest transmission stress site: {top_row['site_title']} "
+                f"(stress {top_row['real_grid_stress']}, transmission gap {top_row['trans_dist_miles']} mi)."
+            )
+        else:
+            top_highlight = "Transmission stress scores are unavailable because PostGIS transmission data is offline."
     else:
-        top_row = candidate_df.sort_values("dist_miles", ascending=False).iloc[0]
-        top_highlight = (
-            f"Largest EV deficit site: {top_row['site_title']} "
-            f"({top_row['dist_miles']} mi to nearest DCFC, status: {top_row['status']})."
-        )
+        valid_dist = candidate_df.dropna(subset=["dist_miles"])
+        if not valid_dist.empty:
+            top_row = valid_dist.sort_values("dist_miles", ascending=False).iloc[0]
+            top_highlight = (
+                f"Largest EV deficit site: {top_row['site_title']} "
+                f"({top_row['dist_miles']} mi to nearest DCFC, status: {top_row['status']})."
+            )
+        else:
+            top_highlight = "EV deficit distances are unavailable because DCFC charger data is offline."
 else:
     top_highlight = "No candidate conversion sites match the active filters."
+
+aadt_summary_text = f"{avg_aadt_val:,} vehicles/day" if avg_aadt_val is not None else "Unavailable"
+metric_summary_text = f"{metric_val:,}" if metric_val is not None else "Unavailable"
 
 map_summary_text = (
     f"Mode: {visual_mode}. Justice40 DAC filter: {'Enabled' if j40_filter else 'Disabled'}. "
     f"Kinetic arcs: {'Shown' if show_arcs else 'Hidden'}. "
-    f"Displaying {len(candidate_df):,} candidate conversion sites ({metric_label}: {metric_val:,}; "
-    f"Justice40 DAC: {j40_count:,}; IRS 30C eligible: {irs_30c_count:,}; average PennDOT AADT: {avg_aadt:,} vehicles/day), "
+    f"Displaying {len(candidate_df):,} candidate conversion sites ({metric_label}: {metric_summary_text}; "
+    f"Justice40 DAC: {j40_eligible_count:,}; IRS 30C eligible: {irs_30c_eligible_count:,}; "
+    f"average PennDOT AADT: {aadt_summary_text}), "
     f"{len(chargers_df):,} active DC fast-charging hubs, and {len(trans_df):,} transmission line segments. "
     f"{top_highlight}"
 )
@@ -813,7 +1247,11 @@ tab_candidates, tab_chargers = st.tabs([
 ])
 with tab_candidates:
     sorted_candidates = (
-        candidate_df.sort_values("real_grid_stress" if is_composite_mode else "dist_miles", ascending=False)
+        candidate_df.sort_values(
+            "real_grid_stress" if is_composite_mode else "dist_miles",
+            ascending=False,
+            na_position="last",
+        )
         if not candidate_df.empty
         else candidate_df
     )
@@ -851,10 +1289,13 @@ with tab_candidates:
             "section_30c_status": "IRS Section 30C",
         },
         formatters={
-            "aadt_index": lambda v: f"{int(v):,}" if pd.notna(v) else "N/A",
-            "nearest_mud_units": lambda v: f"{int(v):,}" if pd.notna(v) else "0",
-            "trk_pct": lambda v: f"{float(v):.1f}%" if pd.notna(v) else "N/A",
-            "feeder_headroom_pct": lambda v: f"{float(v):.1f}%" if pd.notna(v) else "N/A",
+            "dist_miles": lambda v: f"{float(v):.2f}" if pd.notna(v) else "Unavailable",
+            "trans_dist_miles": lambda v: f"{float(v):.2f}" if pd.notna(v) else "Unavailable",
+            "real_grid_stress": lambda v: f"{float(v):.1f}" if pd.notna(v) else "Unavailable",
+            "aadt_index": lambda v: f"{int(v):,}" if pd.notna(v) else "Unavailable",
+            "nearest_mud_units": lambda v: f"{int(v):,}" if pd.notna(v) else "Unavailable",
+            "trk_pct": lambda v: f"{float(v):.1f}%" if pd.notna(v) else "Unavailable",
+            "feeder_headroom_pct": lambda v: f"{float(v):.1f}%" if pd.notna(v) else "Unavailable",
         },
         page_size=15,
         key_prefix="ev_candidates_table",
@@ -874,8 +1315,8 @@ with tab_chargers:
             "lon": "Longitude",
         },
         formatters={
-            "lat": lambda v: f"{float(v):.5f}" if pd.notna(v) else "N/A",
-            "lon": lambda v: f"{float(v):.5f}" if pd.notna(v) else "N/A",
+            "lat": lambda v: f"{float(v):.5f}" if pd.notna(v) else "Unavailable",
+            "lon": lambda v: f"{float(v):.5f}" if pd.notna(v) else "Unavailable",
         },
         page_size=15,
         key_prefix="ev_chargers_table",
@@ -896,7 +1337,10 @@ if not candidate_df.empty:
         lat_val = float(rec.get("source_lat", 0.0))
         lon_val = float(rec.get("source_lon", 0.0))
         site_catalog[sid] = ("candidate", rec)
-        site_labels[sid] = f"[Candidate] {rec.get('site_title', 'Candidate Site')} — {rec.get('status', 'Candidate')} ({lat_val:.4f}, {lon_val:.4f})"
+        site_labels[sid] = (
+            f"[Candidate] {rec.get('site_title', 'Candidate Site')} — "
+            f"{rec.get('status', 'Candidate')} ({lat_val:.4f}, {lon_val:.4f})"
+        )
         site_coords[sid] = (lat_val, lon_val)
 
 if not chargers_df.empty:
@@ -906,7 +1350,10 @@ if not chargers_df.empty:
         lat_val = float(rec.get("lat", 0.0))
         lon_val = float(rec.get("lon", 0.0))
         site_catalog[sid] = ("charger", rec)
-        site_labels[sid] = f"[Active Charger Hub] {rec.get('site_title', 'DCFC Hub')} — {rec.get('ev_network', 'Unknown Network')} ({lat_val:.4f}, {lon_val:.4f})"
+        site_labels[sid] = (
+            f"[Active Charger Hub] {rec.get('site_title', 'DCFC Hub')} — "
+            f"{rec.get('ev_network', 'Unknown Network')} ({lat_val:.4f}, {lon_val:.4f})"
+        )
         site_coords[sid] = (lat_val, lon_val)
 
 
@@ -956,7 +1403,6 @@ active_site_id = sync_selection_from_map(
 # Dynamic Bottom Drawer: Empirical Site Dossier & ROI Engine
 # ---------------------------------------------------------
 st.markdown("---")
-render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, visual_level=3, emoji="📋")
 render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, emoji="📋")
 
 chosen_site_id = render_synced_selectbox(
@@ -984,15 +1430,24 @@ elif map_raw_site is not None and st.session_state.get("ev_site_source") != "sel
 
 if selected_site:
     col_a, col_b, col_c = st.columns(3)
-    
+
     with col_a:
-        render_heading(selected_site.get('site_title', 'Unknown Site'), level=3)
+        render_heading(selected_site.get("site_title", "Unknown Site"), level=3)
         if site_type == "candidate":
+            aadt_text, trk_text = format_traffic_display(selected_site, traffic_prov)
+            dist_val = selected_site.get("dist_miles")
+            if chargers_unavailable or dist_val is None or pd.isna(dist_val):
+                dcfc_display = "`Unavailable`"
+            else:
+                dcfc_display = f"`{selected_site.get('station_name', 'Unknown')}` (~`{float(dist_val):.2f}` miles)"
+
             st.markdown(f"**Classification:** {selected_site.get('status', 'N/A')}")
-            st.markdown(f"**Coordinates:** `{selected_site.get('source_lat', 0):.5f}, {selected_site.get('source_lon', 0):.5f}`")
-            st.markdown(f"**PennDOT AADT Volume:** `{int(selected_site.get('aadt_index', 5500)):,} vehicles/day` `[{traffic_prov.get('label')}]`")
-            st.markdown(f"**Commercial Truck Mix:** `{selected_site.get('trk_pct', 6.0)}%` `[{traffic_prov.get('label')}]`")
-            st.markdown(f"**Nearest DCFC Hub:** `{selected_site.get('station_name', 'None')}` (~`{selected_site.get('dist_miles', 0.0)}` miles) `[{chargers_prov.get('label')}]`")
+            st.markdown(
+                f"**Coordinates:** `{selected_site.get('source_lat', 0):.5f}, {selected_site.get('source_lon', 0):.5f}`"
+            )
+            st.markdown(f"**PennDOT AADT Volume:** `{aadt_text}` `[{traffic_prov.get('label')}]`")
+            st.markdown(f"**Commercial Truck Mix:** `{trk_text}` `[{traffic_prov.get('label')}]`")
+            st.markdown(f"**Nearest DCFC Hub:** {dcfc_display} `[{chargers_prov.get('label')}]`")
         else:
             charger_class = (
                 "Active Live DCFC Anchor Hub"
@@ -1001,14 +1456,34 @@ if selected_site:
             )
             st.markdown(f"**Classification:** {charger_class}")
             st.markdown(f"**Operating Network:** `{selected_site.get('ev_network', 'Unknown')}`")
-            st.markdown(f"**Coordinates:** `{selected_site.get('lat', 0):.5f}, {selected_site.get('lon', 0):.5f}`")
-            
+            st.markdown(
+                f"**Coordinates:** `{selected_site.get('lat', 0):.5f}, {selected_site.get('lon', 0):.5f}`"
+            )
+
     with col_b:
         if site_type == "candidate":
             render_heading("Grid & MUD Density Telemetry", level=4, emoji="⚡")
-            st.markdown(f"**Transmission Gap:** `~{selected_site.get('trans_dist_miles', 0.0)} miles` `[{trans_prov.get('label')}]`")
-            st.markdown(f"**Feeder Thermal Headroom:** `{selected_site.get('feeder_headroom_pct', 0.0)}%`")
-            st.markdown(f"**Nearest HUD MUD:** `{selected_site.get('nearest_mud_name', 'None')}` (`{selected_site.get('nearest_mud_units', 0):,} units`, ~`{selected_site.get('mud_dist_miles', 0.0)}` miles) `[{hud_prov.get('label')}]`")
+            trans_val = selected_site.get("trans_dist_miles")
+            if trans_unavailable or trans_val is None or pd.isna(trans_val):
+                trans_display = "`Unavailable`"
+            else:
+                trans_display = f"`~{float(trans_val):.2f} miles`"
+
+            headroom_val = selected_site.get("feeder_headroom_pct")
+            headroom_available = not trans_unavailable and headroom_val is not None and not pd.isna(headroom_val)
+            headroom_display = f"`{float(headroom_val):.1f}%`" if headroom_available else "`Unavailable`"
+
+            mud_dist = selected_site.get("mud_dist_miles")
+            mud_units = selected_site.get("nearest_mud_units")
+            if hud_unavailable or mud_dist is None or pd.isna(mud_dist):
+                mud_display = "`Unavailable`"
+            else:
+                units_str = f"{int(mud_units):,} units" if (mud_units is not None and not pd.isna(mud_units)) else "Unavailable units"
+                mud_display = f"`{selected_site.get('nearest_mud_name', 'Unavailable')}` (`{units_str}`, ~`{float(mud_dist):.2f}` miles)"
+
+            st.markdown(f"**Transmission Gap:** {trans_display} `[{trans_prov.get('label')}]`")
+            st.markdown(f"**Feeder Thermal Headroom:** {headroom_display}")
+            st.markdown(f"**Nearest HUD MUD:** {mud_display} `[{hud_prov.get('label')}]`")
             st.markdown(f"**Census Tract GEOID:** `{selected_site.get('tract_geoid', 'Unverified')}`")
             st.markdown(f"**Justice40 DAC Status:** `{selected_site.get('j40_status', 'Unverified')}`")
             st.markdown(f"**Justice40 Basis:** `{selected_site.get('j40_basis', 'Unverified')}`")
@@ -1017,43 +1492,60 @@ if selected_site:
             st.markdown(f"**Dataset Vintage:** `{selected_site.get('dataset_vintage', DEFAULT_VINTAGE)}`")
             if not selected_site.get("tract_verified", False):
                 st.warning("Tract eligibility is unverified for this site. IRS Section 30C planning credits are disabled ($0).")
-            
-            headroom = selected_site.get('feeder_headroom_pct', 50.0)
-            if headroom < 40.0:
-                 st.error("Feeder Constraint: High risk of thermal overload. Substation reinforcement required.")
-            elif headroom < 70.0:
-                 st.warning("Moderate Headroom: Transformer buffering recommended.")
+
+            if not headroom_available:
+                st.warning("Feeder Thermal Assessment Incomplete: Transmission line data is unavailable.")
+            elif float(headroom_val) < 40.0:
+                st.error("Feeder Constraint: High risk of thermal overload. Substation reinforcement required.")
+            elif float(headroom_val) < 70.0:
+                st.warning("Moderate Headroom: Transformer buffering recommended.")
             else:
-                 st.success("Stable Feeder Capacity: High hosting capacity available.")
+                st.success("Stable Feeder Capacity: High hosting capacity available.")
         else:
             render_heading("Operating Grid Anchor Telemetry", level=4, emoji="⚡")
             st.success("Active Load Verified: Fully operational DC Fast Charging hub.")
             st.markdown("**Grid Deficit:** `0.00 miles` (System Baseline Node)")
-            
+
     with col_c:
         render_heading("Section 30C Tax Credit & ROI Calculator", level=4, emoji="⚙️")
         if site_type == "candidate":
             ports = st.number_input("Active Ports", min_value=2, max_value=20, value=4, step=2)
             power = st.selectbox("Power per Port", ["150kW", "350kW"])
-            pwa_met = st.checkbox("Prevailing Wage & Apprenticeship (PWA) Met?", value=True, help="Unlocks 30% tax credit rate vs 6% base rate.")
-            
+            pwa_met = st.checkbox(
+                "Prevailing Wage & Apprenticeship (PWA) Met?",
+                value=True,
+                help="Unlocks 30% tax credit rate vs 6% base rate.",
+            )
+
             kw_val = int(power.replace("kW", ""))
             total_mw = (ports * kw_val) / 1000.0
-            
+
             hw_unit = 55000 if kw_val == 150 else 115000
             tot_hw = ports * hw_unit
             civil_base = 25000 + (ports * 10500)
-            
-            stress_score = selected_site.get('real_grid_stress', 50.0)
+
+            stress_score = selected_site.get("real_grid_stress")
+            stress_verified = not trans_unavailable and stress_score is not None and not pd.isna(stress_score)
             mr_base = 35000 + (total_mw * 1000 * 110)
-            mr_mult = 1.85 if stress_score >= 80.0 else (1.35 if stress_score >= 65.0 else 1.0)
+            if not stress_verified:
+                mr_mult = 1.0
+                mr_mult_label = "1.0x — Unverified (Transmission Unavailable)"
+            elif float(stress_score) >= 80.0:
+                mr_mult = 1.85
+                mr_mult_label = "1.85x"
+            elif float(stress_score) >= 65.0:
+                mr_mult = 1.35
+                mr_mult_label = "1.35x"
+            else:
+                mr_mult = 1.0
+                mr_mult_label = "1.0x"
             tot_mr = mr_base * mr_mult
-            
+
             gross_capex = tot_hw + tot_mr + civil_base
-            
+
             # Section 30C Planning Estimate (strictly gated on verified is_30c_eligible)
-            tract_verified = bool(selected_site.get('tract_verified', False))
-            is_30c_eligible = bool(selected_site.get('is_30c_eligible', False))
+            tract_verified = bool(selected_site.get("tract_verified", False))
+            is_30c_eligible = bool(selected_site.get("is_30c_eligible", False))
             tax_credit = calculate_section_30c_credit(
                 gross_capex=gross_capex,
                 ports=int(ports),
@@ -1061,13 +1553,25 @@ if selected_site:
                 is_30c_eligible=is_30c_eligible,
                 tract_verified=tract_verified,
             )
-                
+
             net_capex = gross_capex - tax_credit
-            
+
             st.markdown("---")
+            st.markdown(f"**Make-Ready Multiplier:** `{mr_mult_label}`")
             st.markdown(f"**Gross CAPEX:** `${int(gross_capex):,}`")
-            st.markdown(f"{decorative_icon('🏛️')} **Section 30C Credit (Planning Estimate):** `- ${int(tax_credit):,}`", unsafe_allow_html=True)
-            st.markdown(f"{decorative_icon('💰')} **Net Project CAPEX (Est.):** **`${int(net_capex):,}`**", unsafe_allow_html=True)
+            st.markdown(
+                f"{decorative_icon('🏛️')} **Section 30C Credit (Planning Estimate):** `- ${int(tax_credit):,}`",
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                f"{decorative_icon('💰')} **Net Project CAPEX (Est.):** **`${int(net_capex):,}`**",
+                unsafe_allow_html=True,
+            )
+            if not stress_verified:
+                st.warning(
+                    "Transmission stress multiplier is unverified (set to 1.0x baseline) "
+                    "because transmission line telemetry is unavailable."
+                )
             if not tract_verified:
                 st.warning("Section 30C credit forced to $0 because census-tract eligibility is unverified.")
             elif not is_30c_eligible:
@@ -1083,12 +1587,21 @@ if selected_site:
                 f"credit planning estimate ${int(tax_credit):,}, net CAPEX ${int(net_capex):,}."
             )
         else:
-            st.markdown(f"{decorative_icon('✅')} **Grid Capacity:** Verified active load profile.", unsafe_allow_html=True)
-            st.markdown(f"{decorative_icon('✅')} **Site Permitting:** Complete and Operational.", unsafe_allow_html=True)
+            st.markdown(
+                f"{decorative_icon('✅')} **Grid Capacity:** Verified active load profile.",
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                f"{decorative_icon('✅')} **Site Permitting:** Complete and Operational.",
+                unsafe_allow_html=True,
+            )
             roi_live_region.announce(
                 f"Active charging hub selected: {selected_site.get('site_title', 'Unknown Site')}."
             )
-
 else:
     roi_live_region.clear()
-    st.info("Select any candidate gas station site or active DCFC hub on the map above, or choose a site using the keyboard-accessible **Site Selector**, to load its empirical due diligence dossier here.")
+    st.info(
+        "Select any candidate gas station site or active DCFC hub on the map above, "
+        "or choose a site using the keyboard-accessible **Site Selector**, "
+        "to load its empirical due diligence dossier here."
+    )

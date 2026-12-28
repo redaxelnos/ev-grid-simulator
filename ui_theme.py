@@ -1,11 +1,22 @@
 """Accessible dark-theme CSS tokens and helpers for EV Grid Command Terminal.
 
-Provides WCAG 2.2 Level AA compliant color tokens (SC 1.4.3), relative ``rem``
-typography (SC 1.4.4), and explicit two-color ``:focus-visible`` rings
-(SC 2.4.7, Techniques C40 and C45) while letting Streamlit's native dark theme
-in ``.streamlit/config.toml`` manage base surfaces and alert banners.
+Re-exports shared theme utilities from ``ev_grid_shared.theme`` to preserve
+backwards compatibility for local imports and tests.
 """
 
+from ev_grid_shared.theme import (
+    THEME_TOKENS,
+    get_accessible_css,
+    get_pydeck_tooltip_style,
+    inject_accessible_theme,
+)
+
+__all__ = [
+    "THEME_TOKENS",
+    "get_accessible_css",
+    "get_pydeck_tooltip_style",
+    "inject_accessible_theme",
+]
 from __future__ import annotations
 
 # Verified WCAG 2.2 Level AA dark-surface color tokens.

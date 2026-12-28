@@ -23,6 +23,12 @@ from a11y_helpers import (
     render_semantic_list,
     render_viz_summary,
 )
+from a11y_controls import (
+    render_map_navigation_controls,
+    render_synced_selectbox,
+    sync_selection_from_map,
+)
+from ui_theme import get_pydeck_tooltip_style, inject_accessible_theme
 
 warnings.filterwarnings('ignore')
 
@@ -31,14 +37,7 @@ warnings.filterwarnings('ignore')
 # ---------------------------------------------------------
 st.set_page_config(layout="wide", page_title="EV Grid Command Terminal")
 
-st.markdown("""
-<style>
-    .stApp { background-color: #0d1117; color: #c9d1d9; }
-    div[data-testid="stMetricValue"] { font-family: 'Consolas', monospace; font-size: 28px; color: #00ff88; text-shadow: 0 0 8px rgba(0,255,136,0.3); }
-    div[data-testid="stMetricLabel"] { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: #8b949e; }
-    hr { border-color: #30363d; margin: 8px 0; }
-</style>
-""", unsafe_allow_html=True)
+inject_accessible_theme()
 inject_a11y_styles(theme="dark")
 
 render_heading("EV Grid Command & Empirical Analytics Terminal (DLC Footprint)", level=1, emoji="⚡")
@@ -104,6 +103,87 @@ camera_bearing = st.sidebar.slider("Camera Rotation", min_value=-180, max_value=
 # ---------------------------------------------------------
 # Live Data Fetch & Empirical Processing Pipeline
 # ---------------------------------------------------------
+NREL_NEAREST_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1/nearest.json"
+NREL_ALL_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
+
+
+def compute_footprint_search_circle(county_boundaries, buffer_miles=5.0):
+    """Compute (latitude, longitude, radius_miles) enclosing county_boundaries."""
+    if county_boundaries is None or county_boundaries.empty or "geometry" not in county_boundaries:
+        return None
+
+    valid_boundaries = county_boundaries[
+        county_boundaries.geometry.notna() & ~county_boundaries.geometry.is_empty
+    ]
+    if valid_boundaries.empty:
+        return None
+
+    if valid_boundaries.crs is None:
+        valid_boundaries = valid_boundaries.set_crs("EPSG:4326")
+
+    boundaries_4326 = valid_boundaries.to_crs("EPSG:4326")
+    union_geom = (
+        boundaries_4326.geometry.union_all()
+        if hasattr(boundaries_4326.geometry, "union_all")
+        else boundaries_4326.geometry.unary_union
+    )
+    if union_geom is None or union_geom.is_empty:
+        return None
+
+    centroid_4326 = union_geom.centroid
+    if not (np.isfinite(centroid_4326.x) and np.isfinite(centroid_4326.y)):
+        return None
+
+    boundaries_2272 = boundaries_4326.to_crs(epsg=2272)
+    centroid_2272 = gpd.GeoSeries([centroid_4326], crs="EPSG:4326").to_crs(epsg=2272).iloc[0]
+    minx, miny, maxx, maxy = boundaries_2272.total_bounds
+    if not np.all(np.isfinite([minx, miny, maxx, maxy, centroid_2272.x, centroid_2272.y])):
+        return None
+
+    max_corner_feet = max(
+        np.hypot(centroid_2272.x - x, centroid_2272.y - y)
+        for x in (minx, maxx)
+        for y in (miny, maxy)
+    )
+    if not np.isfinite(max_corner_feet) or max_corner_feet <= 0:
+        return None
+
+    radius_miles = (max_corner_feet / 5280.0) + buffer_miles
+    if not np.isfinite(radius_miles) or radius_miles <= 0:
+        return None
+
+    return (
+        round(float(centroid_4326.y), 6),
+        round(float(centroid_4326.x), 6),
+        round(float(radius_miles), 2),
+    )
+
+
+def build_nrel_request(api_key, county_boundaries, buffer_miles=5.0):
+    """Build NREL endpoint URL and query params for active local DCFC stations."""
+    search_circle = compute_footprint_search_circle(county_boundaries, buffer_miles=buffer_miles)
+    if search_circle is not None:
+        latitude, longitude, radius_miles = search_circle
+        return NREL_NEAREST_URL, {
+            "api_key": api_key,
+            "fuel_type": "ELEC",
+            "ev_charging_level": "dc_fast",
+            "status": "E",
+            "latitude": latitude,
+            "longitude": longitude,
+            "radius": radius_miles,
+            "limit": "all",
+        }
+
+    return NREL_ALL_URL, {
+        "api_key": api_key,
+        "fuel_type": "ELEC",
+        "state": "PA",
+        "ev_charging_level": "dc_fast",
+        "status": "E",
+    }
+
+
 @st.cache_data
 def load_data():
     try:
@@ -124,17 +204,14 @@ def load_data():
 
     # 1. Fetch NREL Chargers
     api_key = st.secrets.get("NREL_API_KEY", "ZKe4KCw4IyoPLtafYKWb6uPdDipAx9To9tOTQGry")
-    nlr_url = (
-        "https://developer.nlr.gov/api/alt-fuel-stations/v1.json?"
-        f"api_key={api_key}&fuel_type=ELEC&state=PA"
-    )
+    nlr_url, nlr_params = build_nrel_request(api_key, county_boundaries)
     
     local_chargers_gdf = gpd.GeoDataFrame(columns=['station_name', 'ev_network', 'ev_dc_fast_num', 'geometry'], geometry='geometry', crs="EPSG:4326")
     session = requests.Session()
     session.trust_env = False
     
     try:
-        response = session.get(nlr_url, timeout=10)
+        response = session.get(nlr_url, params=nlr_params, timeout=10)
         if response.status_code == 200:
             data = response.json()
             stations = data.get('fuel_stations', [])
@@ -519,7 +596,7 @@ view_state = pdk.ViewState(
 
 tooltip = {
     "html": "<b>{site_title}</b><br/><i>Click or use the Site Selector below to load Empirical Site Dossier</i>",
-    "style": {"color": "white", "backgroundColor": "#0d1117", "border": "1px solid #30363d", "fontFamily": "Consolas, monospace", "fontSize": "12px"}
+    "style": get_pydeck_tooltip_style(),
 }
 
 r = pdk.Deck(
@@ -710,6 +787,7 @@ active_site_id = sync_selection_from_map(
 # ---------------------------------------------------------
 st.markdown("---")
 render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, visual_level=3, emoji="📋")
+render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, emoji="📋")
 
 chosen_site_id = render_synced_selectbox(
     label="Site Selector (Search Candidate Gas Stations & Active Charger Hubs)",
@@ -726,6 +804,7 @@ chosen_site_id = render_synced_selectbox(
 
 selected_site = None
 site_type = None
+
 effective_site_id = chosen_site_id or active_site_id
 if effective_site_id and effective_site_id in site_catalog:
     site_type, selected_site = site_catalog[effective_site_id]

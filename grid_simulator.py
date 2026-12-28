@@ -36,9 +36,13 @@ from a11y_helpers import (
     render_viz_summary,
 )
 from data_loader import (
+    NREL_ALL_URL,
+    NREL_NEAREST_URL,
     TRANSMISSION_SOURCE_NAME,
     DataEnvelope,
     DataStatus,
+    build_nrel_request,
+    compute_footprint_search_circle,
     compute_site_metrics,
     load_chargers,
     load_hud_muds,
@@ -72,12 +76,8 @@ warnings.filterwarnings("ignore")
 
 CACHE_TTL_SECONDS = 3600
 TRANSMISSION_BOUNDS = (-81.0, 39.8, -79.0, 41.5)
-NREL_NEAREST_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1/nearest.json"
-NREL_ALL_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
 
 # Financial & Heuristic Utilization Constants
-NREL_NEAREST_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1/nearest.json"
-NREL_ALL_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
 
 DEFAULT_FALLBACK_AADT = 5500.0
 DEFAULT_FALLBACK_TRK_PCT = 6.0
@@ -342,83 +342,6 @@ def format_traffic_display(selected_site, traffic_status):
         trk_text = f"{float(trk_val):.1f}%"
 
     return aadt_text, trk_text
-
-
-def compute_footprint_search_circle(county_boundaries, buffer_miles=5.0):
-    """Compute (latitude, longitude, radius_miles) enclosing county_boundaries."""
-    if county_boundaries is None or county_boundaries.empty or "geometry" not in county_boundaries:
-        return None
-
-    valid_boundaries = county_boundaries[
-        county_boundaries.geometry.notna() & ~county_boundaries.geometry.is_empty
-    ]
-    if valid_boundaries.empty:
-        return None
-
-    if valid_boundaries.crs is None:
-        valid_boundaries = valid_boundaries.set_crs("EPSG:4326")
-
-    boundaries_4326 = valid_boundaries.to_crs("EPSG:4326")
-    union_geom = (
-        boundaries_4326.geometry.union_all()
-        if hasattr(boundaries_4326.geometry, "union_all")
-        else boundaries_4326.geometry.unary_union
-    )
-    if union_geom is None or union_geom.is_empty:
-        return None
-
-    centroid_4326 = union_geom.centroid
-    if not (np.isfinite(centroid_4326.x) and np.isfinite(centroid_4326.y)):
-        return None
-
-    boundaries_2272 = boundaries_4326.to_crs(epsg=2272)
-    centroid_2272 = gpd.GeoSeries([centroid_4326], crs="EPSG:4326").to_crs(epsg=2272).iloc[0]
-    minx, miny, maxx, maxy = boundaries_2272.total_bounds
-    if not np.all(np.isfinite([minx, miny, maxx, maxy, centroid_2272.x, centroid_2272.y])):
-        return None
-
-    max_corner_feet = max(
-        np.hypot(centroid_2272.x - x, centroid_2272.y - y)
-        for x in (minx, maxx)
-        for y in (miny, maxy)
-    )
-    if not np.isfinite(max_corner_feet) or max_corner_feet <= 0:
-        return None
-
-    radius_miles = (max_corner_feet / 5280.0) + buffer_miles
-    if not np.isfinite(radius_miles) or radius_miles <= 0:
-        return None
-
-    return (
-        round(float(centroid_4326.y), 6),
-        round(float(centroid_4326.x), 6),
-        round(float(radius_miles), 2),
-    )
-
-
-def build_nrel_request(api_key, county_boundaries, buffer_miles=5.0):
-    """Build NREL endpoint URL and query params for active local DCFC stations."""
-    search_circle = compute_footprint_search_circle(county_boundaries, buffer_miles=buffer_miles)
-    if search_circle is not None:
-        latitude, longitude, radius_miles = search_circle
-        return NREL_NEAREST_URL, {
-            "api_key": api_key,
-            "fuel_type": "ELEC",
-            "ev_charging_level": "dc_fast",
-            "status": "E",
-            "latitude": latitude,
-            "longitude": longitude,
-            "radius": radius_miles,
-            "limit": "all",
-        }
-
-    return NREL_ALL_URL, {
-        "api_key": api_key,
-        "fuel_type": "ELEC",
-        "state": "PA",
-        "ev_charging_level": "dc_fast",
-        "status": "E",
-    }
 
 
 def _default_unavailable_status(source_name: str) -> dict:

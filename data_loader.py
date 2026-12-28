@@ -16,14 +16,15 @@ import requests
 
 from grid_domain import (
     compute_grid_stress,
-    format_distance,
     format_stress_index,
     round_distance_columns,
 )
 
 logger = logging.getLogger(__name__)
 
-NLR_STATIONS_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
+NREL_NEAREST_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1/nearest.json"
+NREL_ALL_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
+NLR_STATIONS_URL = NREL_ALL_URL
 TRANSMISSION_SOURCE_NAME = "PostGIS Transmission Lines"
 FEET_PER_MILE = 5280.0
 _INDEX_CONFLICT_COLS = ("index", "index_left", "index_right", "level_0")
@@ -442,6 +443,83 @@ def _load_offline_chargers(
         ).to_status_dict()
 
 
+def compute_footprint_search_circle(county_boundaries, buffer_miles=5.0):
+    """Compute (latitude, longitude, radius_miles) enclosing county_boundaries."""
+    if county_boundaries is None or county_boundaries.empty or "geometry" not in county_boundaries:
+        return None
+
+    valid_boundaries = county_boundaries[
+        county_boundaries.geometry.notna() & ~county_boundaries.geometry.is_empty
+    ]
+    if valid_boundaries.empty:
+        return None
+
+    if valid_boundaries.crs is None:
+        valid_boundaries = valid_boundaries.set_crs("EPSG:4326")
+
+    boundaries_4326 = valid_boundaries.to_crs("EPSG:4326")
+    union_geom = (
+        boundaries_4326.geometry.union_all()
+        if hasattr(boundaries_4326.geometry, "union_all")
+        else boundaries_4326.geometry.unary_union
+    )
+    if union_geom is None or union_geom.is_empty:
+        return None
+
+    centroid_4326 = union_geom.centroid
+    if not (np.isfinite(centroid_4326.x) and np.isfinite(centroid_4326.y)):
+        return None
+
+    boundaries_2272 = boundaries_4326.to_crs(epsg=2272)
+    centroid_2272 = gpd.GeoSeries([centroid_4326], crs="EPSG:4326").to_crs(epsg=2272).iloc[0]
+    minx, miny, maxx, maxy = boundaries_2272.total_bounds
+    if not np.all(np.isfinite([minx, miny, maxx, maxy, centroid_2272.x, centroid_2272.y])):
+        return None
+
+    max_corner_feet = max(
+        np.hypot(centroid_2272.x - x, centroid_2272.y - y)
+        for x in (minx, maxx)
+        for y in (miny, maxy)
+    )
+    if not np.isfinite(max_corner_feet) or max_corner_feet <= 0:
+        return None
+
+    radius_miles = (max_corner_feet / FEET_PER_MILE) + buffer_miles
+    if not np.isfinite(radius_miles) or radius_miles <= 0:
+        return None
+
+    return (
+        round(float(centroid_4326.y), 6),
+        round(float(centroid_4326.x), 6),
+        round(float(radius_miles), 2),
+    )
+
+
+def build_nrel_request(api_key, county_boundaries, buffer_miles=5.0):
+    """Build NREL endpoint URL and query params for active local DCFC stations."""
+    search_circle = compute_footprint_search_circle(county_boundaries, buffer_miles=buffer_miles)
+    if search_circle is not None:
+        latitude, longitude, radius_miles = search_circle
+        return NREL_NEAREST_URL, {
+            "api_key": api_key,
+            "fuel_type": "ELEC",
+            "ev_charging_level": "dc_fast",
+            "status": "E",
+            "latitude": latitude,
+            "longitude": longitude,
+            "radius": radius_miles,
+            "limit": "all",
+        }
+
+    return NREL_ALL_URL, {
+        "api_key": api_key,
+        "fuel_type": "ELEC",
+        "state": "PA",
+        "ev_charging_level": "dc_fast",
+        "status": "E",
+    }
+
+
 def load_chargers(
     county_boundaries: gpd.GeoDataFrame,
     api_key: str | None,
@@ -461,19 +539,28 @@ def load_chargers(
             manifest=manifest,
         )
 
+    cleaned_api_key = str(api_key).strip()
     http = session or requests.Session()
     if session is None:
         http.trust_env = False
 
-    request_url = nlr_url or f"{NLR_STATIONS_URL}?api_key={api_key}&fuel_type=ELEC&state=PA"
+    if nlr_url is None:
+        request_url, default_params = build_nrel_request(cleaned_api_key, county_boundaries)
+        default_params.pop("api_key", None)
+        request_params = nlr_params if nlr_params is not None else default_params
+    else:
+        request_url = nlr_url
+        request_params = nlr_params
+
+    request_headers = nlr_headers if nlr_headers is not None else {"X-Api-Key": cleaned_api_key}
     fallback_reason: str | None = None
 
     try:
         get_kwargs: dict[str, Any] = {"timeout": timeout}
-        if nlr_params is not None:
-            get_kwargs["params"] = nlr_params
-        if nlr_headers is not None:
-            get_kwargs["headers"] = nlr_headers
+        if request_params is not None:
+            get_kwargs["params"] = request_params
+        if request_headers is not None:
+            get_kwargs["headers"] = request_headers
         response = http.get(request_url, **get_kwargs)
         if response.status_code != 200:
             fallback_reason = f"NREL/NLR API returned HTTP {response.status_code}."
@@ -632,8 +719,6 @@ def compute_site_metrics(
         chargers_copy["target_lat"] = chargers_copy.geometry.y
 
         charger_join = join_nearest_miles(
-        charger_cols = ["station_name", "target_lon", "target_lat", "ev_dc_fast_num", "ev_network"]
-        charger_nearest = join_nearest_miles(
             gas_2272,
             chargers_copy,
             distance_col="dist_miles",
@@ -758,7 +843,6 @@ def compute_site_metrics(
         columns=("dist_miles", "trans_dist_miles", "mud_dist_miles"),
     )
     gas_final["real_grid_stress"] = gas_final["trans_dist_miles"].apply(
-        lambda d: np.nan if pd.isna(d) else compute_grid_stress(d)
         lambda d: compute_grid_stress(d) if pd.notna(d) else np.nan
     )
     gas_final["stress_display"] = gas_final["real_grid_stress"].apply(format_stress_index)

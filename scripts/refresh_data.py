@@ -12,6 +12,8 @@ import pyarrow.parquet as pq
 import requests
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 DATASET_SPECS = [
     {
@@ -49,16 +51,22 @@ DATASET_SPECS = [
 
 def refresh_chargers_from_nrel(api_key: str) -> bool:
     """Optionally refresh chargers.parquet from NREL API after schema and row-count validation."""
+    from data_loader import build_nrel_request
+
     boundaries_path = REPO_ROOT / "county_boundaries.parquet"
     county_boundaries = gpd.read_parquet(boundaries_path)
     if county_boundaries.crs is None:
         county_boundaries = county_boundaries.set_crs("EPSG:4326")
 
-    url = (
-        "https://developer.nrel.gov/api/alt-fuel-stations/v1.json"
-        f"?api_key={api_key}&fuel_type=ELEC&state=PA"
+    cleaned_api_key = api_key.strip()
+    url, params = build_nrel_request(cleaned_api_key, county_boundaries)
+    params.pop("api_key", None)
+    resp = requests.get(
+        url,
+        params=params,
+        headers={"X-Api-Key": cleaned_api_key},
+        timeout=20,
     )
-    resp = requests.get(url, timeout=20)
     resp.raise_for_status()
     stations = resp.json().get("fuel_stations", [])
     if not stations:

@@ -596,6 +596,13 @@ with st.spinner("Loading empirical PennDOT traffic data, HUD MUD records, verifi
 
 if provenance.get("fatal_error"):
     st.error(provenance["fatal_error"])
+    st.info(
+        "Verify that the bundled geospatial datasets are present in the repository root "
+        "(see README.md for setup instructions), then click **Retry Data Load**."
+    )
+    if st.button("Retry Data Load", key="retry_fatal_data_load"):
+        st.cache_data.clear()
+        st.rerun()
 
 for warning_msg in provenance.get("tract_warnings", []):
     st.warning(f"⚠️ **Census-Tract Verification Warning:** {warning_msg}")
@@ -626,8 +633,15 @@ if chargers_prov.get("source") == "bundled_fallback":
         f"Using bundled offline snapshot `chargers.parquet` ({chargers_prov.get('count', 0)} stations)."
     )
 
-for warn_msg in provenance.get("warnings", []):
-    st.sidebar.warning(f"⚠️ {warn_msg}")
+if provenance.get("warnings"):
+    for warn_msg in provenance.get("warnings", []):
+        st.sidebar.warning(f"⚠️ {warn_msg}")
+    st.sidebar.caption(
+        "Setup hint: Configure optional API and PostGIS credentials locally (see README.md) to enable live telemetry."
+    )
+    if st.sidebar.button("Retry Live Feeds", key="retry_live_feeds", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
 
 if j40_filter and not candidate_df.empty:
     candidate_df = candidate_df[candidate_df["is_j40_dac"] == True].copy()

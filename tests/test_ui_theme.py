@@ -53,6 +53,9 @@ def test_theme_tokens_meet_wcag_aa_contrast() -> None:
         (THEME_TOKENS["text_muted"], THEME_TOKENS["bg_secondary"]),
         (THEME_TOKENS["text_bright"], THEME_TOKENS["bg_primary"]),
         (THEME_TOKENS["metric_value"], THEME_TOKENS["bg_primary"]),
+        (THEME_TOKENS["metric_alert"], THEME_TOKENS["bg_primary"]),
+        (THEME_TOKENS["metric_alert"], THEME_TOKENS["bg_secondary"]),
+        (THEME_TOKENS["metric_warning"], THEME_TOKENS["bg_primary"]),
         (THEME_TOKENS["accent_primary"], THEME_TOKENS["bg_primary"]),
         (THEME_TOKENS["accent_primary"], THEME_TOKENS["bg_secondary"]),
         (THEME_TOKENS["accent_soft"], THEME_TOKENS["bg_primary"]),
@@ -63,11 +66,15 @@ def test_theme_tokens_meet_wcag_aa_contrast() -> None:
     for fg, bg in normal_text_pairs:
         ratio = _contrast_ratio(fg, bg)
         assert ratio >= 4.5, f"Contrast {fg} on {bg} is {ratio:.2f}:1 (< 4.5:1 WCAG AA)"
+    assert THEME_TOKENS["metric_value"].lower() != "#00ff88"
 
 
 def test_accessible_css_omits_stapp_override_and_pixel_fonts() -> None:
     css = get_accessible_css()
     assert ".stApp" not in css, "Must not override .stApp; Streamlit theme manages base surfaces"
+    assert "#00ff88" not in css.lower(), "Must not style KPI metrics in glowing neon green"
+    assert "rgba(0, 255, 136" not in css
+    assert ".st-key-critical_kpi_alert" in css
     assert not re.search(r"font-size\s*:\s*\d+(?:\.\d+)?px", css, re.IGNORECASE)
     assert "font-size: 1.75rem" in css
     assert "font-size: 0.875rem" in css
@@ -81,6 +88,8 @@ def test_pydeck_tooltip_style_uses_rem_and_paired_colors() -> None:
     style = get_pydeck_tooltip_style()
     assert style["fontSize"].endswith("rem")
     assert "px" not in style["fontSize"]
+    assert float(style["fontSize"].removesuffix("rem")) >= 0.8125  # >= 13px at 16px root
+    assert "sans-serif" in style["fontFamily"].lower()
     assert style["color"] and style["backgroundColor"]
     assert _contrast_ratio(style["color"], style["backgroundColor"]) >= 4.5
 

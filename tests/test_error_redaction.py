@@ -42,8 +42,7 @@ def test_sidebar_warning_redacts_database_connection_error(caplog):
     assert not at.exception
     warnings = [w.value for w in at.sidebar.warning]
     assert any(
-        "Transmission line data is temporarily unavailable." in w
-        and "Unavailable" in w
+        "Transmission line data is temporarily unavailable." in w and "Unavailable" in w
         for w in warnings
     )
     assert not any(
@@ -73,8 +72,7 @@ def test_sidebar_warning_redacts_missing_database_url_secret(caplog):
     assert not at.exception
     warnings = [w.value for w in at.sidebar.warning]
     assert any(
-        "Transmission line data is temporarily unavailable." in w
-        and "Unavailable" in w
+        "Transmission line data is temporarily unavailable." in w and "Unavailable" in w
         for w in warnings
     )
     assert not any("DATABASE_URL" in w or "KeyError" in w or "secrets.toml" in w for w in warnings)

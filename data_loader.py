@@ -14,6 +14,13 @@ import numpy as np
 import pandas as pd
 import requests
 
+from grid_domain import (
+    compute_grid_stress,
+    format_distance,
+    format_stress_index,
+    round_distance_columns,
+)
+
 logger = logging.getLogger(__name__)
 
 NLR_STATIONS_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
@@ -59,6 +66,10 @@ class DataEnvelope(Generic[T]):
             "message": self.message,
             "warning": self.warning,
         }
+
+
+FEET_PER_MILE = 5280.0
+_INDEX_CONFLICT_COLS = ("index", "index_left", "index_right", "level_0")
 
 
 def load_manifest(manifest_path: str | Path = "data_manifest.json") -> dict[str, Any]:
@@ -183,6 +194,18 @@ def load_hud_muds(
         crs="EPSG:4326",
     )
 
+    return mud_gdf, {
+        "status": DataStatus.LIVE.value,
+        "source": "bundled",
+        "mode": "empirical",
+        "label": "HUD Empirical",
+        "source_name": source_name,
+        "refreshed_at": refreshed_at,
+        "row_count": len(mud_gdf),
+        "count": len(mud_gdf),
+        "is_fallback": False,
+        "warning": None,
+    }
     return mud_gdf, DataEnvelope(
         status=DataStatus.LIVE,
         data=None,
@@ -293,6 +316,18 @@ def load_traffic(
     if traffic_gdf.crs is None:
         traffic_gdf = traffic_gdf.set_crs("EPSG:4326")
 
+    return traffic_gdf, {
+        "status": DataStatus.LIVE.value,
+        "source": "bundled",
+        "mode": "empirical",
+        "label": "PennDOT Empirical",
+        "source_name": source_name,
+        "refreshed_at": refreshed_at,
+        "row_count": len(traffic_gdf),
+        "count": len(traffic_gdf),
+        "is_fallback": False,
+        "warning": None,
+    }
     return traffic_gdf, DataEnvelope(
         status=DataStatus.LIVE,
         data=None,
@@ -373,6 +408,7 @@ def _load_offline_chargers(
             raise ValueError(f"{file_path.name} contains zero valid charger points.")
         offline_gdf = _normalize_chargers_gdf(offline_gdf)
         msg = f"{reason} Loaded {len(offline_gdf)} bundled DCFC stations from offline snapshot ({snapshot_date})."
+        msg = f"{reason} Loaded {len(offline_gdf)} bundled DCFC stations from {file_path.name} (snapshot {snapshot_date})."
         return offline_gdf, DataEnvelope(
             status=DataStatus.DEGRADED,
             data=None,
@@ -487,6 +523,18 @@ def load_chargers(
                             )
                         else:
                             local_chargers_gdf = _normalize_chargers_gdf(local_chargers_gdf)
+                            return local_chargers_gdf, {
+                                "status": DataStatus.LIVE.value,
+                                "source": "live",
+                                "mode": "live",
+                                "label": "Live NREL API",
+                                "source_name": "NREL/NLR Alternative Fuel Stations API (Live)",
+                                "refreshed_at": None,
+                                "row_count": len(local_chargers_gdf),
+                                "count": len(local_chargers_gdf),
+                                "is_fallback": False,
+                                "warning": None,
+                            }
                             return local_chargers_gdf, DataEnvelope(
                                 status=DataStatus.LIVE,
                                 data=None,
@@ -567,6 +615,11 @@ def compute_site_metrics(
     elif gas_final.crs.to_epsg() != 4326:
         gas_final = gas_final.to_crs("EPSG:4326")
 
+    gas_final = gas_final.drop(
+        columns=[col for col in _INDEX_CONFLICT_COLS if col in gas_final.columns]
+    )
+    if gas_final.crs is not None and gas_final.crs.to_epsg() != 4326:
+        gas_final = gas_final.to_crs(epsg=4326)
     gas_2272 = gas_final.to_crs(epsg=2272).reset_index(drop=True)
     gas_2272 = gas_2272.drop(
         columns=[col for col in _INDEX_CONFLICT_COLS if col in gas_2272.columns]
@@ -579,6 +632,8 @@ def compute_site_metrics(
         chargers_copy["target_lat"] = chargers_copy.geometry.y
 
         charger_join = join_nearest_miles(
+        charger_cols = ["station_name", "target_lon", "target_lat", "ev_dc_fast_num", "ev_network"]
+        charger_nearest = join_nearest_miles(
             gas_2272,
             chargers_copy,
             distance_col="dist_miles",
@@ -698,6 +753,14 @@ def compute_site_metrics(
     gas_final["real_grid_stress"] = (
         (50.0 + (gas_final["trans_dist_miles"] * 16.5)).clip(20.0, 100.0).round(1)
     )
+    gas_final = round_distance_columns(
+        gas_final,
+        columns=("dist_miles", "trans_dist_miles", "mud_dist_miles"),
+    )
+    gas_final["real_grid_stress"] = gas_final["trans_dist_miles"].apply(
+        lambda d: compute_grid_stress(d) if pd.notna(d) else np.nan
+    )
+    gas_final["stress_display"] = gas_final["real_grid_stress"].apply(format_stress_index)
 
     gas_final["feeder_headroom_pct"] = np.clip(
         100.0 - (gas_final["trans_dist_miles"] * 35.0), 10.0, 95.0

@@ -229,29 +229,14 @@ def _format_provenance_badge(status: dict) -> str:
     return f"🔴 **{label}** (unavailable)"
 
 
-def _load_hud_muds(parquet_path="dlc_hud_muds.parquet", csv_path="dlc_hud_muds.csv"):
-    """Load HUD multi-unit dwellings from Parquet (via LAT/LON) with CSV fallback."""
+def _load_hud_muds(parquet_path="dlc_hud_muds.parquet"):
+    """Load HUD multi-unit dwellings from Parquet (via LAT/LON)."""
     mud_gdf, status = load_hud_muds(parquet_path)
     if not mud_gdf.empty:
         return mud_gdf, status.get(
             "detail", f"Loaded {len(mud_gdf)} HUD MUD records from {parquet_path}"
         )
-    try:
-        mud_df = pd.read_csv(csv_path)
-        mud_df = mud_df.copy()
-        mud_df["LAT"] = pd.to_numeric(mud_df["LAT"], errors="coerce")
-        mud_df["LON"] = pd.to_numeric(mud_df["LON"], errors="coerce")
-        mud_df = mud_df.dropna(subset=["LAT", "LON"])
-        if mud_df.empty:
-            return gpd.GeoDataFrame(), f"No valid LAT/LON coordinates in {csv_path}"
-        mud_gdf = gpd.GeoDataFrame(
-            mud_df,
-            geometry=gpd.points_from_xy(mud_df["LON"], mud_df["LAT"]),
-            crs="EPSG:4326",
-        )
-        return mud_gdf, f"Loaded {len(mud_gdf)} HUD MUD records from {csv_path}"
-    except (OSError, ValueError, KeyError, RuntimeError):
-        return gpd.GeoDataFrame(), status.get("detail", "HUD MUD dataset unavailable")
+    return gpd.GeoDataFrame(), status.get("detail", "HUD MUD dataset unavailable")
 
 
 def _load_traffic(parquet_path="dlc_traffic.parquet", csv_path="dlc_traffic.csv"):

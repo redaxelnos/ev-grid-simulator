@@ -9,6 +9,11 @@ import json
 import warnings
 from shapely.geometry import shape
 from shapely import wkt
+from a11y_controls import (
+    render_map_navigation_controls,
+    render_synced_selectbox,
+    sync_selection_from_map,
+)
 
 warnings.filterwarnings('ignore')
 
@@ -465,16 +470,31 @@ if not chargers_df.empty:
         )
     ])
 
+default_lat = float(candidate_df["source_lat"].mean()) if not candidate_df.empty else 40.4406
+default_lon = float(candidate_df["source_lon"].mean()) if not candidate_df.empty else -79.9959
+default_zoom = 9.8
+
+map_lat, map_lon, map_zoom = render_map_navigation_controls(
+    key_prefix="ev_grid_map_view",
+    default_lat=default_lat,
+    default_lon=default_lon,
+    default_zoom=default_zoom,
+    min_zoom=4.0,
+    max_zoom=16.0,
+    zoom_step=1.0,
+    label="3D Telemetry Map Navigation (Keyboard & Single-Pointer)",
+)
+
 view_state = pdk.ViewState(
-    latitude=candidate_df["source_lat"].mean() if not candidate_df.empty else 40.4406,
-    longitude=candidate_df["source_lon"].mean() if not candidate_df.empty else -79.9959,
-    zoom=9.8,
+    latitude=map_lat,
+    longitude=map_lon,
+    zoom=map_zoom,
     pitch=camera_pitch,
     bearing=camera_bearing
 )
 
 tooltip = {
-    "html": "<b>{site_title}</b><br/><i>Click to load Empirical Site Dossier below</i>",
+    "html": "<b>{site_title}</b><br/><i>Click or use the Site Selector below to load Empirical Site Dossier</i>",
     "style": {"color": "white", "backgroundColor": "#0d1117", "border": "1px solid #30363d", "fontFamily": "Consolas, monospace", "fontSize": "12px"}
 }
 
@@ -529,7 +549,77 @@ st.markdown(f"""
 </div>
 """, unsafe_allow_html=True)
 
-map_selection = st.pydeck_chart(r, width="stretch", height=600, on_select="rerun", selection_mode="single-object")
+map_selection = st.pydeck_chart(r, width="stretch", height=600, on_select="rerun", selection_mode="single-object", key="ev_grid_map")
+
+# ---------------------------------------------------------
+# Synchronized Keyboard & Pointer Site Catalog
+# ---------------------------------------------------------
+site_catalog = {}
+site_labels = {}
+site_coords = {}
+
+if not candidate_df.empty:
+    for idx, row in candidate_df.reset_index(drop=True).iterrows():
+        sid = f"candidate:{idx}"
+        rec = row.to_dict()
+        lat_val = float(rec.get("source_lat", 0.0))
+        lon_val = float(rec.get("source_lon", 0.0))
+        site_catalog[sid] = ("candidate", rec)
+        site_labels[sid] = f"[Candidate] {rec.get('site_title', 'Candidate Site')} — {rec.get('status', 'Candidate')} ({lat_val:.4f}, {lon_val:.4f})"
+        site_coords[sid] = (lat_val, lon_val)
+
+if not chargers_df.empty:
+    for idx, row in chargers_df.reset_index(drop=True).iterrows():
+        sid = f"charger:{idx}"
+        rec = row.to_dict()
+        lat_val = float(rec.get("lat", 0.0))
+        lon_val = float(rec.get("lon", 0.0))
+        site_catalog[sid] = ("charger", rec)
+        site_labels[sid] = f"[Active Charger Hub] {rec.get('site_title', 'DCFC Hub')} — {rec.get('ev_network', 'Unknown Network')} ({lat_val:.4f}, {lon_val:.4f})"
+        site_coords[sid] = (lat_val, lon_val)
+
+
+def _match_clicked_site_id(clicked_obj, expected_type):
+    title = clicked_obj.get("site_title")
+    c_lat = float(clicked_obj.get("source_lat", clicked_obj.get("lat", 0.0)))
+    c_lon = float(clicked_obj.get("source_lon", clicked_obj.get("lon", 0.0)))
+    best_id = None
+    best_dist = float("inf")
+    for sid, (stype, rec) in site_catalog.items():
+        if stype != expected_type:
+            continue
+        r_lat, r_lon = site_coords[sid]
+        dist = abs(r_lat - c_lat) + abs(r_lon - c_lon)
+        if rec.get("site_title") == title and dist < 1e-3:
+            return sid
+        if dist < best_dist:
+            best_dist = dist
+            best_id = sid
+    return best_id if best_dist < 1e-3 else None
+
+
+map_raw_site = None
+map_raw_type = None
+map_selected_id = None
+
+if map_selection and getattr(map_selection, "selection", None):
+    sel_objects = map_selection.selection.get("objects", {})
+    if sel_objects.get("candidate_sites"):
+        map_raw_site = sel_objects["candidate_sites"][0]
+        map_raw_type = "candidate"
+        map_selected_id = _match_clicked_site_id(map_raw_site, "candidate")
+    elif sel_objects.get("charger_core"):
+        map_raw_site = sel_objects["charger_core"][0]
+        map_raw_type = "charger"
+        map_selected_id = _match_clicked_site_id(map_raw_site, "charger")
+
+active_site_id = sync_selection_from_map(
+    state_prefix="ev_site",
+    selector_key="ev_site_selector",
+    map_selected_id=map_selected_id,
+    valid_ids=site_catalog.keys(),
+    allow_none=True,
+)
 
 # ---------------------------------------------------------
 # Dynamic Bottom Drawer: Empirical Site Dossier & ROI Engine
@@ -537,17 +627,27 @@ map_selection = st.pydeck_chart(r, width="stretch", height=600, on_select="rerun
 st.markdown("---")
 st.subheader("📋 Empirical Site Due Diligence Dossier & ROI Engine")
 
+chosen_site_id = render_synced_selectbox(
+    label="⌨️ Site Selector (Search Candidate Gas Stations & Active Charger Hubs)",
+    options=list(site_catalog.keys()),
+    format_func=lambda sid: site_labels.get(sid, str(sid)),
+    state_prefix="ev_site",
+    selector_key="ev_site_selector",
+    placeholder="Type to search or select any candidate site or active charger hub...",
+    help_text="Keyboard-accessible alternative to selecting candidate gas station sites or active DCFC hubs on the map. Selecting a site updates the dossier and centers the map.",
+    center_lookup=site_coords,
+    map_key_prefix="ev_grid_map_view",
+    focus_min_zoom=12.5,
+)
+
 selected_site = None
 site_type = None
-
-if map_selection and getattr(map_selection, "selection", None):
-    sel_objects = map_selection.selection.get("objects", {})
-    if sel_objects.get("candidate_sites"):
-        selected_site = sel_objects["candidate_sites"][0]
-        site_type = "candidate"
-    elif sel_objects.get("charger_core"):
-        selected_site = sel_objects["charger_core"][0]
-        site_type = "charger"
+effective_site_id = chosen_site_id or active_site_id
+if effective_site_id and effective_site_id in site_catalog:
+    site_type, selected_site = site_catalog[effective_site_id]
+elif map_raw_site is not None and st.session_state.get("ev_site_source") != "selector":
+    selected_site = map_raw_site
+    site_type = map_raw_type
 
 if selected_site:
     col_a, col_b, col_c = st.columns(3)
@@ -626,4 +726,4 @@ if selected_site:
             st.markdown("✅ **Site Permitting:** Complete and Operational.")
 
 else:
-    st.info("Select any candidate gas station site or active DCFC hub on the map above to load its empirical due diligence dossier here.")
+    st.info("Select any candidate gas station site or active DCFC hub on the map above, or choose a site using the keyboard-accessible **Site Selector**, to load its empirical due diligence dossier here.")

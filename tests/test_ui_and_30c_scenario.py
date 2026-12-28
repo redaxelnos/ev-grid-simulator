@@ -31,9 +31,11 @@ def test_grid_simulator_collapses_methodology_and_removes_j40_filter() -> None:
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "expander"
         ):
-            for kw in node.keywords:
-                if kw.arg == "expanded" and isinstance(kw.value, ast.Constant):
-                    expander_expanded_values.append(kw.value.value)
+            expander_expanded_values.extend(
+                kw.value.value
+                for kw in node.keywords
+                if kw.arg == "expanded" and isinstance(kw.value, ast.Constant)
+            )
     assert expander_expanded_values == [False]
 
 
@@ -54,12 +56,16 @@ def test_section_30c_defaults_to_zero_and_requires_manual_opt_in(monkeypatch) ->
 
         # Select the first candidate site via the synced site selector
         site_selector = at.selectbox(key="ev_site_selector")
-        first_candidate = next(opt for opt in site_selector.options if str(opt).startswith("[Candidate]"))
+        first_candidate = next(
+            opt for opt in site_selector.options if str(opt).startswith("[Candidate]")
+        )
         site_selector.select(first_candidate).run()
         assert not at.exception
 
         # Manual Section 30C checkbox must exist and default to False
-        scenario_cb = next(cb for cb in at.checkbox if "Assume Section 30C Eligible Tract" in cb.label)
+        scenario_cb = next(
+            cb for cb in at.checkbox if "Assume Section 30C Eligible Tract" in cb.label
+        )
         assert scenario_cb.value is False
 
         # By default, credit must be $0 and Net CAPEX equals Gross CAPEX

@@ -85,9 +85,7 @@ def compute_grid_stress(
     Accepts live EIA-930 regional load percentage when available and uses the
     documented baseline load (70.0%) when offline or operating in regional mode.
     """
-    effective_load = (
-        BASELINE_REGION_LOAD_PCT if region_load_pct is None else float(region_load_pct)
-    )
+    effective_load = BASELINE_REGION_LOAD_PCT if region_load_pct is None else float(region_load_pct)
     dist = max(0.0, round_distance(trans_dist_miles))
     raw_score = (effective_load * 0.65) + (dist * 12.0)
     clamped = max(STRESS_MIN, min(STRESS_MAX, raw_score))

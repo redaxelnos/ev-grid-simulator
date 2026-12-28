@@ -7,7 +7,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import geopandas as gpd
-import pandas as pd
 import pytest
 import requests
 import streamlit as st
@@ -50,7 +49,9 @@ def test_compute_site_metrics_returns_nan_instead_of_hardcoded_fallbacks():
     assert (candidate_df["nearest_mud_name"] == "Unavailable").all()
 
 
-def test_missing_all_optional_sources_renders_unavailable_in_kpis_and_dossier(monkeypatch, tmp_path: Path):
+def test_missing_all_optional_sources_renders_unavailable_in_kpis_and_dossier(
+    monkeypatch, tmp_path: Path
+):
     # Copy only required base files (omit traffic, hud_muds, chargers)
     for fname in ["county_boundaries.parquet", "gas_stations.parquet"]:
         shutil.copy(REPO_ROOT / fname, tmp_path / fname)
@@ -66,7 +67,7 @@ def test_missing_all_optional_sources_renders_unavailable_in_kpis_and_dossier(mo
         assert not at.exception
 
         # KPI cards must show Unavailable rather than hardcoded 5,500 or 0 live deserts
-        aadt_metric = next(m for m in at.metric if "AADT" in m.label)
+        aadt_metric = next(m for m in at.metric if "Average Annual Daily Traffic" in m.label)
         assert aadt_metric.value == "Unavailable"
         desert_metric = next(m for m in at.metric if "EV Deserts" in m.label)
         assert desert_metric.value == "Unavailable"
@@ -77,7 +78,7 @@ def test_missing_all_optional_sources_renders_unavailable_in_kpis_and_dossier(mo
         assert "PennDOT Traffic" in warning_text
         assert "HUD MUDs" in warning_text
         assert "NREL/DCFC Chargers" in warning_text
-        assert "PostGIS Transmission Lines" in warning_text
+        assert "Transmission Lines" in warning_text
 
         # Select first candidate site via Site Selector and verify dossier + CAPEX
         selector = next(sb for sb in at.selectbox if sb.key == "ev_site_selector")
@@ -100,43 +101,6 @@ def test_missing_all_optional_sources_renders_unavailable_in_kpis_and_dossier(mo
         assert not at.exception
         stress_metric = next(m for m in at.metric if "Transmission Nodes" in m.label)
         assert stress_metric.value == "Unavailable"
-
-
-def test_j40_filter_empty_state_shows_guided_banner_and_clear_button(monkeypatch, tmp_path: Path):
-    for fname in [
-        "county_boundaries.parquet",
-        "gas_stations.parquet",
-        "chargers.parquet",
-        "dlc_traffic.parquet",
-        "dlc_hud_muds.parquet",
-    ]:
-        shutil.copy(REPO_ROOT / fname, tmp_path / fname)
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("NREL_API_KEY", raising=False)
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-
-    # Without dlc_census_tracts.parquet, all sites have is_j40_dac = False -> j40_filter yields 0 sites
-    with patch("requests.Session.get", side_effect=requests.exceptions.ConnectionError("offline")):
-        at = AppTest.from_file(APP_PATH, default_timeout=30)
-        at.run()
-        assert not at.exception
-        initial_count = int(at.metric[0].value.replace(",", ""))
-        assert initial_count > 0
-
-        j40_cb = next(cb for cb in at.sidebar.checkbox if cb.key == "j40_filter")
-        j40_cb.set_value(True).run()
-        assert not at.exception
-
-        assert at.metric[0].value == "0"
-        assert any("No Candidate Sites Match the Justice40 DAC Filter" in w.value for w in at.warning)
-        clear_btns = [b for b in at.button if b.key == "clear_j40_filter_btn"]
-        assert clear_btns
-
-        clear_btns[0].click().run()
-        assert not at.exception
-        assert next(cb for cb in at.sidebar.checkbox if cb.key == "j40_filter").value is False
-        assert int(at.metric[0].value.replace(",", "")) == initial_count
 
 
 def test_fatal_parquet_failure_renders_retry_button_that_clears_cache(monkeypatch):

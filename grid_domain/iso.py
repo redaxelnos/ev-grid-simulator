@@ -299,18 +299,30 @@ def fetch_eia_region_load(
             )
 
         actual_demand = next(
-            (float(r["value"]) for r in records if r.get("type") == "D" and r.get("value") is not None),
+            (
+                float(r["value"])
+                for r in records
+                if r.get("type") == "D" and r.get("value") is not None
+            ),
             None,
         )
         forecast_demand = next(
-            (float(r["value"]) for r in records if r.get("type") == "DF" and r.get("value") is not None),
+            (
+                float(r["value"])
+                for r in records
+                if r.get("type") == "DF" and r.get("value") is not None
+            ),
             None,
         )
         if actual_demand is not None and forecast_demand and forecast_demand > 0:
             load_pct = round((actual_demand / forecast_demand) * 100.0, 1)
             return (load_pct, True, f"Live EIA-930 ({respondent})")
-    except Exception:
-        pass
+    except (requests.RequestException, ValueError, TypeError, KeyError):
+        return (
+            BASELINE_REGION_LOAD_PCT,
+            False,
+            f"Baseline Fallback ({respondent}, EIA-930 offline)",
+        )
 
     return (
         BASELINE_REGION_LOAD_PCT,

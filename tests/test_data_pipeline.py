@@ -185,13 +185,19 @@ def test_join_nearest_miles_handles_empty_inputs():
         geometry=[Point(-80.0, 40.44)],
         crs="EPSG:4326",
     )
-    res_empty_base = join_nearest_miles(empty_base, non_empty_target, "dist_miles", extra_cols=["label"])
+    res_empty_base = join_nearest_miles(
+        empty_base, non_empty_target, "dist_miles", extra_cols=["label"]
+    )
     assert res_empty_base.empty
     assert list(res_empty_base.columns) == ["dist_miles", "label"]
 
     base_2272 = gpd.GeoDataFrame(geometry=[Point(0.0, 0.0)], crs="EPSG:2272")
-    empty_target = gpd.GeoDataFrame({"label": pd.Series(dtype="object")}, geometry=[], crs="EPSG:4326")
-    res_empty_target = join_nearest_miles(base_2272, empty_target, "dist_miles", extra_cols=["label"])
+    empty_target = gpd.GeoDataFrame(
+        {"label": pd.Series(dtype="object")}, geometry=[], crs="EPSG:4326"
+    )
+    res_empty_target = join_nearest_miles(
+        base_2272, empty_target, "dist_miles", extra_cols=["label"]
+    )
     assert len(res_empty_target) == 1
     assert pd.isna(res_empty_target.loc[0, "dist_miles"])
     assert pd.isna(res_empty_target.loc[0, "label"])

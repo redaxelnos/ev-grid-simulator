@@ -34,11 +34,6 @@ from a11y_helpers import (
     render_semantic_list,
     render_viz_summary,
 )
-from a11y_controls import (
-    render_map_navigation_controls,
-    render_synced_selectbox,
-    sync_selection_from_map,
-)
 from ui_theme import get_pydeck_tooltip_style, inject_accessible_theme
 
 warnings.filterwarnings('ignore')
@@ -74,9 +69,8 @@ st.set_page_config(layout="wide", page_title="EV Grid Command Terminal")
 inject_accessible_theme()
 inject_a11y_styles(theme="dark")
 
-st.title("⚡ EV Grid Command & Empirical Analytics Terminal (DLC Footprint)")
-unverified_banner = st.empty()
 render_heading("EV Grid Command & Empirical Analytics Terminal (DLC Footprint)", level=1, emoji="⚡")
+unverified_banner = st.empty()
 kpi_live_region = mount_live_region("ev-kpi-status", politeness="polite")
 roi_live_region = mount_live_region("ev-roi-status", politeness="polite")
 alert_live_region = mount_live_region("ev-alert-status", politeness="assertive")
@@ -93,7 +87,7 @@ visual_mode = st.sidebar.radio(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.header("⚖️ Equity & Policy Filters")
+render_heading("Equity & Policy Filters", level=2, emoji="⚖️", sidebar=True)
 env_lookup_disabled = is_lookup_disabled_by_env()
 live_lookup_enabled = st.sidebar.checkbox(
     "Enable Live Census/ArcGIS Tract Lookup",
@@ -101,7 +95,6 @@ live_lookup_enabled = st.sidebar.checkbox(
     disabled=env_lookup_disabled,
     help="Resolve selected site coordinates on-demand via U.S. Census Geocoder / federal TIGERweb ArcGIS REST against bundled CEJST v1.0 & IRS 30C tract tables. Uncheck to force Unverified Mode."
 )
-render_heading("Equity & Policy Filters", level=2, emoji="⚖️", sidebar=True)
 j40_filter = st.sidebar.checkbox(
     "Isolate Justice40 DAC Sites (Disabled — On-Demand Verification)",
     value=False,
@@ -127,27 +120,18 @@ with st.sidebar.expander("Methodology & Critical Context", expanded=True):
         "A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. **Magenta** sites require utility Make-Ready upgrades.",
     ])
 
-    **Justice40 & Section 30C On-Demand Verification**
-    *   Justice40 Disadvantaged Community (CEJST v1.0) and IRS Section 30C tract eligibility are verified **on-demand** when you select a candidate site, resolving coordinates to an 11-digit Census tract GEOID via the U.S. Census Geocoder (with federal TIGERweb ArcGIS REST fallback) and matching against a bundled federal GEOID table.
-    *   **Unverified Mode Gate:** Regional map-wide Justice40 filtering is disabled without bulk tract verification. Whenever live tract lookup is disabled, offline, or times out, the terminal enters explicit **Unverified Mode**—showing `Unverified` in the dossier and forcing Section 30C tax credit deductions to `$0 (Unverified)` with no synthetic estimates.
-
-    **Empirical Data Integration**
-    *   **PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties.
-    *   **HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand.
-    *   **Supabase PostGIS Transmission:** Calculates true physical distances to high-voltage transmission lines.
-    *   **Section 30C Tax Credits:** Applies statutory IRS Alternative Fuel Vehicle Refueling Property Credit rules **only after** live Census tract verification succeeds; blocked (`$0 (Unverified)`) in Unverified Mode.
-    """)
-    render_heading("Justice40 & Equity", level=3, visual_level="compact")
+    render_heading("Justice40 & Section 30C On-Demand Verification", level=3, visual_level="compact")
     render_semantic_list([
-        "Prioritizes federal clean energy investments in Disadvantaged Communities (DACs) to ensure equitable grid expansion.",
+        "Justice40 Disadvantaged Community (CEJST v1.0) and IRS Section 30C tract eligibility are verified **on-demand** when you select a candidate site, resolving coordinates to an 11-digit Census tract GEOID via the U.S. Census Geocoder (with federal TIGERweb ArcGIS REST fallback) and matching against a bundled federal GEOID table.",
+        "**Unverified Mode Gate:** Regional map-wide Justice40 filtering is disabled without bulk tract verification. Whenever live tract lookup is disabled, offline, or times out, the terminal enters explicit **Unverified Mode**—showing `Unverified` in the dossier and forcing Section 30C tax credit deductions to `$0 (Unverified)` with no synthetic estimates.",
     ])
 
-    render_heading("Empirical Data Integration (Zero Proxy)", level=3, visual_level="compact")
+    render_heading("Empirical Data Integration", level=3, visual_level="compact")
     render_semantic_list([
         "**PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties.",
         "**HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand.",
         "**Supabase PostGIS Transmission:** Calculates true physical distances to high-voltage transmission lines.",
-        "**Section 30C Tax Credits:** Applies statutory IRS Alternative Fuel Vehicle Refueling Property Credit rules.",
+        "**Section 30C Tax Credits:** Applies statutory IRS Alternative Fuel Vehicle Refueling Property Credit rules **only after** live Census tract verification succeeds; blocked (`$0 (Unverified)`) in Unverified Mode.",
     ])
 
 st.sidebar.markdown("---")
@@ -536,7 +520,7 @@ if not chargers_df.empty:
 # ---------------------------------------------------------
 verified_tracts = st.session_state.setdefault("verified_tracts", {})
 col1, col2, col3, col4 = st.columns(4)
-j40_eligible_count = len(candidate_df[candidate_df['is_j40_dac'] == True]) if not candidate_df.empty else 0
+verified_j40_eligible_count = sum(1 for r in verified_tracts.values() if r.verified and r.is_j40_dac)
 avg_aadt_val = int(candidate_df['aadt_index'].mean()) if not candidate_df.empty else 0
 col1.metric("Total Candidate Sites", f"{len(candidate_df):,}")
 col2.metric(metric_label, f"{metric_val:,}", delta_color="inverse")
@@ -571,7 +555,6 @@ def render_j40_kpi():
 
 
 render_j40_kpi()
-col3.metric("Justice40 Eligible Sites", f"{j40_eligible_count:,}")
 col4.metric(
     "Avg PennDOT AADT", 
     f"{avg_aadt_val:,}"
@@ -582,11 +565,15 @@ if candidate_df.empty:
     kpi_live_region.clear()
 else:
     alert_live_region.clear()
-    j40_note = ", Justice40 filter active" if j40_filter else ""
+    j40_summary = (
+        "Unverified Mode active"
+        if not live_lookup_enabled
+        else f"{verified_j40_eligible_count:,} verified Justice40 eligible"
+    )
     kpi_live_region.announce(
-        f"KPI summary updated ({visual_mode}{j40_note}): "
+        f"KPI summary updated ({visual_mode}): "
         f"{len(candidate_df):,} candidate sites, {metric_val:,} {metric_label.lower()}, "
-        f"{j40_eligible_count:,} Justice40 eligible, average AADT {avg_aadt_val:,}."
+        f"{j40_summary}, average AADT {avg_aadt_val:,}."
     )
 
 # ---------------------------------------------------------
@@ -700,7 +687,7 @@ map_selection = st.pydeck_chart(r, width="stretch", height=600, on_select="rerun
 # ---------------------------------------------------------
 # Accessible Visualization Summary & Companion Data Tables
 # ---------------------------------------------------------
-j40_count = int((candidate_df["is_j40_dac"] == True).sum()) if not candidate_df.empty else 0
+j40_count = sum(1 for r in verified_tracts.values() if r.verified and r.is_j40_dac)
 avg_aadt = int(candidate_df["aadt_index"].mean()) if not candidate_df.empty else 0
 if not candidate_df.empty:
     if is_composite_mode:
@@ -878,7 +865,6 @@ active_site_id = sync_selection_from_map(
 # ---------------------------------------------------------
 st.markdown("---")
 render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, visual_level=3, emoji="📋")
-render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, emoji="📋")
 
 chosen_site_id = render_synced_selectbox(
     label="Site Selector (Search Candidate Gas Stations & Active Charger Hubs)",
@@ -992,20 +978,18 @@ if selected_site:
             
             st.markdown("---")
             st.markdown(f"**Gross CAPEX:** `${int(gross_capex):,}`")
-            st.markdown(f"🏛️ **Section 30C Tax Credit:** `{credit_display}`")
-            st.markdown(f"💰 **Net Project CAPEX:** **`${int(net_capex):,}`**")
+            st.markdown(f"{decorative_icon('🏛️')} **Section 30C Tax Credit:** `{credit_display}`", unsafe_allow_html=True)
+            st.markdown(f"{decorative_icon('💰')} **Net Project CAPEX:** **`${int(net_capex):,}`**", unsafe_allow_html=True)
             if blocked_unverified:
                 st.warning(
                     "⚠️ **Unverified Mode Gate Active:** Statutory Section 30C tax credit "
                     "deductions are disabled (`$0 (Unverified)`) until live Census tract "
                     "verification succeeds."
                 )
-            st.markdown(f"{decorative_icon('🏛️')} **Section 30C Tax Credit:** `- ${int(tax_credit):,}`", unsafe_allow_html=True)
-            st.markdown(f"{decorative_icon('💰')} **Net Project CAPEX:** **`${int(net_capex):,}`**", unsafe_allow_html=True)
             roi_live_region.announce(
                 f"Section 30C ROI updated for {selected_site.get('site_title', 'Unknown Site')} "
                 f"({ports} ports at {power}): Gross CAPEX ${int(gross_capex):,}, "
-                f"tax credit ${int(tax_credit):,}, net CAPEX ${int(net_capex):,}."
+                f"tax credit {credit_display}, net CAPEX ${int(net_capex):,}."
             )
         else:
             st.markdown(f"{decorative_icon('✅')} **Grid Capacity:** Verified active load profile.", unsafe_allow_html=True)

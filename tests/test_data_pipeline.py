@@ -11,11 +11,17 @@ import geopandas as gpd
 import pandas as pd
 import pytest
 import requests
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point
 from streamlit.testing.v1 import AppTest
 
 from data_loader import (
+    DEFAULT_FALLBACK_AADT,
+    DEFAULT_FALLBACK_CHARGER_DIST_MILES,
+    DEFAULT_FALLBACK_MUD_DIST_MILES,
+    DEFAULT_FALLBACK_TRANS_DIST_MILES,
+    DEFAULT_FALLBACK_TRK_PCT,
     compute_site_metrics,
+    join_nearest_miles,
     load_chargers,
     load_hud_muds,
     load_manifest,
@@ -138,6 +144,115 @@ def test_compute_site_metrics_produces_distinct_empirical_values():
     # Distinct PennDOT traffic values (not constant 5500 / 6.0)
     assert candidate_df["aadt_index"].nunique() > 10
     assert candidate_df["trk_pct"].nunique() > 3
+
+
+def test_join_nearest_miles_converts_feet_strips_index_cols_and_deduplicates_equidistant():
+    base_2272 = gpd.GeoDataFrame(
+        {
+            "index": [10],
+            "index_left": [20],
+            "index_right": [30],
+            "level_0": [40],
+        },
+        geometry=[Point(0.0, 0.0)],
+        crs="EPSG:2272",
+    )
+    # Two equidistant targets exactly 5280 feet (1.0 mile) away along +/- X
+    target_2272 = gpd.GeoDataFrame(
+        {
+            "label": ["first_match", "second_match"],
+            "index": [1, 2],
+            "index_left": [3, 4],
+            "index_right": [5, 6],
+            "level_0": [7, 8],
+        },
+        geometry=[Point(5280.0, 0.0), Point(-5280.0, 0.0)],
+        crs="EPSG:2272",
+    ).to_crs(epsg=4326)
+
+    result = join_nearest_miles(
+        base_2272,
+        target_2272,
+        distance_col="dist_miles",
+        extra_cols=["label"],
+    )
+
+    assert list(result.columns) == ["dist_miles", "label"]
+    assert len(result) == 1
+    assert result.loc[0, "dist_miles"] == pytest.approx(1.0, abs=1e-4)
+    assert result.loc[0, "label"] == "first_match"
+
+
+def test_join_nearest_miles_handles_empty_inputs():
+    empty_base = gpd.GeoDataFrame(geometry=[], crs="EPSG:2272")
+    non_empty_target = gpd.GeoDataFrame(
+        {"label": ["a"]},
+        geometry=[Point(-80.0, 40.44)],
+        crs="EPSG:4326",
+    )
+    res_empty_base = join_nearest_miles(empty_base, non_empty_target, "dist_miles", extra_cols=["label"])
+    assert res_empty_base.empty
+    assert list(res_empty_base.columns) == ["dist_miles", "label"]
+
+    base_2272 = gpd.GeoDataFrame(geometry=[Point(0.0, 0.0)], crs="EPSG:2272")
+    empty_target = gpd.GeoDataFrame({"label": pd.Series(dtype="object")}, geometry=[], crs="EPSG:4326")
+    res_empty_target = join_nearest_miles(base_2272, empty_target, "dist_miles", extra_cols=["label"])
+    assert len(res_empty_target) == 1
+    assert pd.isna(res_empty_target.loc[0, "dist_miles"])
+    assert pd.isna(res_empty_target.loc[0, "label"])
+
+
+def test_compute_site_metrics_reprojects_gas_once_and_preserves_fallbacks():
+    gas_stations_gdf = gpd.read_parquet(REPO_ROOT / "gas_stations.parquet")
+    chargers_gdf = gpd.read_parquet(REPO_ROOT / "chargers.parquet")
+    traffic_gdf, _ = load_traffic(REPO_ROOT / "dlc_traffic.parquet")
+    mud_gdf, _ = load_hud_muds(REPO_ROOT / "dlc_hud_muds.parquet")
+    synth_trans = gpd.GeoDataFrame(
+        {"voltage": [138]},
+        geometry=[LineString([(-80.05, 40.42), (-79.95, 40.46)])],
+        crs="EPSG:4326",
+    )
+
+    # Verify gas_stations_gdf is only reprojected to EPSG:2272 once across all 4 joins
+    epsg_2272_calls_for_gas = 0
+    orig_to_crs = gpd.GeoDataFrame.to_crs
+
+    def _counting_to_crs(self, *args, **kwargs):
+        nonlocal epsg_2272_calls_for_gas
+        epsg = kwargs.get("epsg") if "epsg" in kwargs else (args[0] if args else None)
+        if epsg == 2272 and len(self) == len(gas_stations_gdf):
+            epsg_2272_calls_for_gas += 1
+        return orig_to_crs(self, *args, **kwargs)
+
+    with patch.object(gpd.GeoDataFrame, "to_crs", _counting_to_crs):
+        cand_df, _ = compute_site_metrics(
+            gas_stations_gdf=gas_stations_gdf,
+            local_chargers_gdf=chargers_gdf,
+            transmission_gdf=synth_trans,
+            traffic_gdf=traffic_gdf,
+            mud_gdf=mud_gdf,
+        )
+
+    assert epsg_2272_calls_for_gas == 1
+    assert cand_df["trans_dist_miles"].nunique() > 5
+
+    # Verify fallback values when all optional target GeoDataFrames are empty
+    empty_gdf = gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
+    fallback_df, fallback_ch_df = compute_site_metrics(
+        gas_stations_gdf=gas_stations_gdf.iloc[:3].copy(),
+        local_chargers_gdf=empty_gdf,
+        transmission_gdf=empty_gdf,
+        traffic_gdf=empty_gdf,
+        mud_gdf=empty_gdf,
+    )
+    assert fallback_ch_df.empty
+    assert (fallback_df["dist_miles"] == DEFAULT_FALLBACK_CHARGER_DIST_MILES).all()
+    assert (fallback_df["trans_dist_miles"] == DEFAULT_FALLBACK_TRANS_DIST_MILES).all()
+    assert (fallback_df["aadt_index"] == DEFAULT_FALLBACK_AADT).all()
+    assert (fallback_df["trk_pct"] == DEFAULT_FALLBACK_TRK_PCT).all()
+    assert (fallback_df["mud_dist_miles"] == DEFAULT_FALLBACK_MUD_DIST_MILES).all()
+    assert (fallback_df["nearest_mud_name"] == "None").all()
+    assert (fallback_df["nearest_mud_units"] == 0).all()
 
 
 def test_penndot_etl_fetch_validate_write_and_manifest(tmp_path: Path):

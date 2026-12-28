@@ -1,9 +1,9 @@
 """Shared EV Grid domain package for scoring, telemetry, CAPEX, legends, and copy."""
 
 from grid_domain.capex import (
-    ARCHITECTURES,
     ARCHITECTURE_MODULAR,
     ARCHITECTURE_PREFAB,
+    ARCHITECTURES,
     POWER_OPTIONS,
     CapexBreakdown,
     calculate_capex,
@@ -82,7 +82,6 @@ __all__ = [
     "ARC_PRIME_RGBA",
     "ARC_TARGET_RGBA",
     "BASELINE_REGION_LOAD_PCT",
-    "CapexBreakdown",
     "CONTROL_CUSTOM_BOUNDARY",
     "CONTROL_SELECT_REGION",
     "CONTROL_SHOW_ARCS",
@@ -114,10 +113,11 @@ __all__ = [
     "STRESS_MAX",
     "STRESS_MIN",
     "STRESS_MODERATE_THRESHOLD",
-    "SiteTier",
     "UNMAPPED_ISO_CODE",
     "UNMAPPED_ISO_NAME",
     "VISUAL_MODES",
+    "CapexBreakdown",
+    "SiteTier",
     "build_map_legend_html",
     "build_tooltip_html",
     "calculate_capex",

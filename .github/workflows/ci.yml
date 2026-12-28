@@ -32,10 +32,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install ruff==0.17.6
 
       - name: Compile application entrypoint
         run: python -m py_compile grid_simulator.py
-          pip install ruff==0.17.6
 
       - name: Lint and format check with Ruff
         run: |

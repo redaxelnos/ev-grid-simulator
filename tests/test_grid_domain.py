@@ -55,22 +55,22 @@ def test_iso_polygons_are_valid_and_strictly_non_overlapping():
 @pytest.mark.parametrize(
     "lon,lat,expected_code",
     [
-        (-79.9959, 40.4406, "PJM"),   # Pittsburgh, PA
-        (-83.0007, 39.9612, "PJM"),   # Columbus, OH
+        (-79.9959, 40.4406, "PJM"),  # Pittsburgh, PA
+        (-83.0007, 39.9612, "PJM"),  # Columbus, OH
         (-86.1581, 39.7684, "MISO"),  # Indianapolis, IN
         (-83.0458, 42.3314, "MISO"),  # Detroit, MI
         (-74.0060, 40.7128, "NYIS"),  # New York, NY
         (-71.0589, 42.3601, "ISNE"),  # Boston, MA
-        (-86.7816, 36.1627, "TVA"),   # Nashville, TN
-        (-80.8431, 35.2271, "DUK"),   # Charlotte, NC
+        (-86.7816, 36.1627, "TVA"),  # Nashville, TN
+        (-80.8431, 35.2271, "DUK"),  # Charlotte, NC
         (-84.3880, 33.7490, "SOCO"),  # Atlanta, GA
-        (-80.1918, 25.7617, "FPL"),   # Miami, FL
+        (-80.1918, 25.7617, "FPL"),  # Miami, FL
         (-97.7431, 30.2672, "ERCO"),  # Austin, TX
         (-97.5164, 35.4676, "SWPP"),  # Oklahoma City, OK
-        (-108.5007, 45.7833, "NWMT"), # Billings, MT
-        (-122.3321, 47.6062, "BPAT"), # Seattle, WA
-        (-118.2437, 34.0522, "CISO"), # Los Angeles, CA
-        (-112.0740, 33.4484, "AZPS"), # Phoenix, AZ
+        (-108.5007, 45.7833, "NWMT"),  # Billings, MT
+        (-122.3321, 47.6062, "BPAT"),  # Seattle, WA
+        (-118.2437, 34.0522, "CISO"),  # Los Angeles, CA
+        (-112.0740, 33.4484, "AZPS"),  # Phoenix, AZ
     ],
 )
 def test_iso_point_lookup_maps_known_cities(lon: float, lat: float, expected_code: str):
@@ -85,8 +85,8 @@ def test_iso_point_lookup_maps_known_cities(lon: float, lat: float, expected_cod
         (-104.9903, 39.7392),  # Denver, CO (outside 14 mapped polygons)
         (-157.8583, 21.3069),  # Honolulu, HI
         (-149.9003, 61.2181),  # Anchorage, AK
-        (-70.0, 35.0),         # Atlantic Ocean
-        (0.0, 0.0),            # Null Island
+        (-70.0, 35.0),  # Atlantic Ocean
+        (0.0, 0.0),  # Null Island
     ],
 )
 def test_unmapped_coordinates_return_explicit_unmapped_not_miso(lon: float, lat: float):
@@ -105,10 +105,12 @@ def test_distance_rounding_and_formatting():
     assert format_distance(None) == "N/A"
     assert format_distance(float("nan")) == "N/A"
 
-    df = pd.DataFrame({
-        "dist_miles": [1.23456789, 2.98765432],
-        "trans_dist_miles": [0.45678912, 3.14159265],
-    })
+    df = pd.DataFrame(
+        {
+            "dist_miles": [1.23456789, 2.98765432],
+            "trans_dist_miles": [0.45678912, 3.14159265],
+        }
+    )
     rounded = round_distance_columns(df)
     assert list(rounded["dist_miles"]) == [1.23, 2.99]
     assert list(rounded["trans_dist_miles"]) == [0.46, 3.14]
@@ -199,13 +201,17 @@ def test_eia_930_fetch_deduplication_and_fallback():
     }
     mock_session.get.return_value = mock_resp
 
-    load_pct, is_live, label = fetch_eia_region_load("PJM", api_key="TEST_KEY", session=mock_session)
+    load_pct, is_live, label = fetch_eia_region_load(
+        "PJM", api_key="TEST_KEY", session=mock_session
+    )
     assert load_pct == 92.0
     assert is_live is True
     assert "PJM" in label
 
     # Unmapped ISO never calls network and returns documented baseline
-    u_load, u_live, u_label = fetch_eia_region_load(UNMAPPED_ISO_CODE, api_key="TEST_KEY", session=mock_session)
+    u_load, u_live, u_label = fetch_eia_region_load(
+        UNMAPPED_ISO_CODE, api_key="TEST_KEY", session=mock_session
+    )
     assert u_load == BASELINE_REGION_LOAD_PCT
     assert u_live is False
     assert UNMAPPED_ISO_NAME in u_label
@@ -217,7 +223,9 @@ def test_eia_930_fetch_deduplication_and_fallback():
         calls.append(code)
         return (88.0 if code == "PJM" else 74.5, True, f"Live EIA-930 ({code})")
 
-    loads = fetch_loads_for_iso_codes(["PJM", "MISO", "PJM", UNMAPPED_ISO_CODE, "MISO"], _fake_fetch)
+    loads = fetch_loads_for_iso_codes(
+        ["PJM", "MISO", "PJM", UNMAPPED_ISO_CODE, "MISO"], _fake_fetch
+    )
     assert calls == ["PJM", "MISO"]
     assert loads["PJM"][0] == 88.0
     assert loads["MISO"][0] == 74.5
@@ -229,7 +237,7 @@ def test_legend_and_tooltip_cover_all_required_elements():
         legend = build_map_legend_html(is_stress_mode=stress_mode, show_arcs=True)
         assert "Map Legend" in legend
         assert "500 kV" in legend
-        assert "230–499 kV" in legend
+        assert "230\u2013499 kV" in legend
         assert "230 kV" in legend
         assert "Active DC Fast-Charging Hub" in legend
         if stress_mode:

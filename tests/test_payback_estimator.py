@@ -47,7 +47,11 @@ def test_estimate_local_utilization_bounds_and_sensitivity():
     )
     assert (
         grid_simulator.estimate_local_utilization(
-            aadt_index=10000, trk_pct=15.0, nearest_mud_units=100, mud_dist_miles=1.0, dist_miles=2.0
+            aadt_index=10000,
+            trk_pct=15.0,
+            nearest_mud_units=100,
+            mud_dist_miles=1.0,
+            dist_miles=2.0,
         )
         > base
     )
@@ -76,7 +80,11 @@ def test_estimate_local_utilization_fallback_defaults_for_missing_values():
         aadt_index=5500, trk_pct=6.0, nearest_mud_units=0, mud_dist_miles=2.0, dist_miles=5.0
     )
     missing_vals = grid_simulator.estimate_local_utilization(
-        aadt_index=None, trk_pct=float("nan"), nearest_mud_units=None, mud_dist_miles=float("inf"), dist_miles=None
+        aadt_index=None,
+        trk_pct=float("nan"),
+        nearest_mud_units=None,
+        mud_dist_miles=float("inf"),
+        dist_miles=None,
     )
     assert missing_vals == explicit_fallback
     assert 5.0 <= missing_vals <= 35.0
@@ -144,7 +152,9 @@ def test_streamlit_drawer_candidate_payback_and_non_viable_warning():
 
         # Select the first candidate site via the synced site selector
         selector = at.selectbox(key="ev_site_selector")
-        candidate_idx = next(i for i, opt in enumerate(selector.options) if "[Candidate]" in str(opt))
+        candidate_idx = next(
+            i for i, opt in enumerate(selector.options) if "[Candidate]" in str(opt)
+        )
         selector.select_index(candidate_idx).run()
         assert not at.exception
 
@@ -193,7 +203,9 @@ def test_streamlit_drawer_candidate_payback_and_non_viable_warning():
 
         # Switch to an active charger anchor hub -> existing operational panel remains intact
         selector = at.selectbox(key="ev_site_selector")
-        charger_idx = next(i for i, opt in enumerate(selector.options) if "[Active Charger Hub]" in str(opt))
+        charger_idx = next(
+            i for i, opt in enumerate(selector.options) if "[Active Charger Hub]" in str(opt)
+        )
         selector.select_index(charger_idx).run()
         assert not at.exception
 

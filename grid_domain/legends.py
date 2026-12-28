@@ -54,15 +54,18 @@ def build_map_legend_html(is_stress_mode: bool, show_arcs: bool = True) -> str:
     if is_stress_mode:
         pillar_heading = "Candidate Sites — Grid Stress Index (0-100)"
         pillar_items = [
-            (HEX_CRITICAL, "Critical Transmission Constraint (&gt;= 80 — Tall column; utility Make-Ready required)"),
-            (HEX_MODERATE, "Moderate Upgrade Needed (65–79 — Medium column)"),
+            (
+                HEX_CRITICAL,
+                "Critical Transmission Constraint (&gt;= 80 — Tall column; utility Make-Ready required)",
+            ),
+            (HEX_MODERATE, "Moderate Upgrade Needed (65\u201379 — Medium column)"),
             (HEX_PRIME, "Prime Interconnection (&lt; 65 — Short column)"),
         ]
     else:
         pillar_heading = "Candidate Sites — Distance to Nearest Fast Charger"
         pillar_items = [
             (HEX_CRITICAL, "EV Charging Desert (&gt;= 2.00 mi — Tall column)"),
-            (HEX_MODERATE, "Moderate Distance Gap (1.00–1.99 mi — Medium column)"),
+            (HEX_MODERATE, "Moderate Distance Gap (1.00\u20131.99 mi — Medium column)"),
             (HEX_PRIME, "Well-Served (&lt; 1.00 mi — Short column)"),
         ]
 
@@ -105,7 +108,7 @@ def build_map_legend_html(is_stress_mode: bool, show_arcs: bool = True) -> str:
     <div>
       <div style="font-weight:600;color:#c9d1d9;margin-bottom:0.25rem;">Transmission Line Voltages (Line Width)</div>
       <div style="display:flex;align-items:center;gap:0.5rem;margin:0.25rem 0;"><span style="display:inline-block;width:1.75rem;height:0.44rem;background:{HEX_CRITICAL};border-radius:0.15rem;flex-shrink:0;"></span><span>&gt;= 500 kV (thick line)</span></div>
-      <div style="display:flex;align-items:center;gap:0.5rem;margin:0.25rem 0;"><span style="display:inline-block;width:1.75rem;height:0.28rem;background:{HEX_MODERATE};border-radius:0.15rem;flex-shrink:0;"></span><span>230–499 kV (medium line)</span></div>
+      <div style="display:flex;align-items:center;gap:0.5rem;margin:0.25rem 0;"><span style="display:inline-block;width:1.75rem;height:0.28rem;background:{HEX_MODERATE};border-radius:0.15rem;flex-shrink:0;"></span><span>230\u2013499 kV (medium line)</span></div>
       <div style="display:flex;align-items:center;gap:0.5rem;margin:0.25rem 0;"><span style="display:inline-block;width:1.75rem;height:0.16rem;background:{HEX_PRIME};border-radius:0.15rem;flex-shrink:0;"></span><span>&lt; 230 kV (thin line)</span></div>
     </div>
   </div>

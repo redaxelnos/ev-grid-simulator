@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  lint-and-verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install flake8==7.1.1
+
+      - name: Lint with flake8
+        run: |
+          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+          flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+
+      - name: Verify syntax and dependency imports
+        run: |
+          python -m py_compile grid_simulator.py scripts/refresh_data.py
+          python -c "
+          import streamlit
+          import geopandas
+          import pandas
+          import numpy
+          import requests
+          import psycopg2
+          import pydeck
+          import shapely
+          import pyarrow
+          print('All ev-grid-simulator dependencies imported successfully')
+          "

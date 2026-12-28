@@ -6,6 +6,7 @@ import numpy as np
 import requests
 import psycopg2
 import json
+import os
 import warnings
 from shapely.geometry import shape
 from shapely import wkt
@@ -78,6 +79,27 @@ camera_bearing = st.sidebar.slider("Camera Rotation", min_value=-180, max_value=
 # ---------------------------------------------------------
 # Live Data Fetch & Empirical Processing Pipeline
 # ---------------------------------------------------------
+def _get_nrel_api_key():
+    """Return configured NREL API key from st.secrets or environment, or None."""
+    try:
+        secret_val = st.secrets.get("NREL_API_KEY")
+    except Exception:
+        secret_val = None
+
+    if secret_val is not None:
+        cleaned = str(secret_val).strip()
+        if cleaned:
+            return cleaned
+
+    env_val = os.environ.get("NREL_API_KEY")
+    if env_val is not None:
+        cleaned = env_val.strip()
+        if cleaned:
+            return cleaned
+
+    return None
+
+
 @st.cache_data
 def load_data():
     try:
@@ -97,42 +119,49 @@ def load_data():
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
 
     # 1. Fetch NREL Chargers
-    api_key = st.secrets.get("NREL_API_KEY", "ZKe4KCw4IyoPLtafYKWb6uPdDipAx9To9tOTQGry")
-    nlr_url = (
-        "https://developer.nlr.gov/api/alt-fuel-stations/v1.json?"
-        f"api_key={api_key}&fuel_type=ELEC&state=PA"
-    )
-    
+    api_key = _get_nrel_api_key()
+    nlr_url = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
+    nlr_params = {"fuel_type": "ELEC", "state": "PA"}
+
     local_chargers_gdf = gpd.GeoDataFrame(columns=['station_name', 'ev_network', 'ev_dc_fast_num', 'geometry'], geometry='geometry', crs="EPSG:4326")
-    session = requests.Session()
-    session.trust_env = False
-    
-    try:
-        response = session.get(nlr_url, timeout=10)
-        if response.status_code == 200:
-            data = response.json()
-            stations = data.get('fuel_stations', [])
-            if stations:
-                nlr_df = pd.DataFrame(stations)
-                if 'ev_dc_fast_num' in nlr_df.columns:
-                    nlr_df['ev_dc_fast_num'] = pd.to_numeric(nlr_df['ev_dc_fast_num'], errors='coerce').fillna(0)
-                    dcfc_df = nlr_df[nlr_df['ev_dc_fast_num'] > 0].copy()
-                else:
-                    dcfc_df = nlr_df.copy()
-                
-                if not dcfc_df.empty:
-                    nlr_gdf = gpd.GeoDataFrame(
-                        dcfc_df, 
-                        geometry=gpd.points_from_xy(dcfc_df['longitude'], dcfc_df['latitude']),
-                        crs="EPSG:4326"
-                    )
-                    local_chargers_gdf = gpd.sjoin(nlr_gdf, county_boundaries, how="inner", predicate="intersects")
-                    if not local_chargers_gdf.empty:
-                        local_chargers_gdf["station_name"] = local_chargers_gdf["station_name"].fillna("DC Fast Charger")
-                        local_chargers_gdf["ev_network"] = local_chargers_gdf.get("ev_network", pd.Series(["Unknown Network"] * len(local_chargers_gdf))).fillna("Unknown Network")
-                        local_chargers_gdf["ev_dc_fast_num"] = local_chargers_gdf["ev_dc_fast_num"].astype(int)
-    except requests.exceptions.RequestException:
-        st.sidebar.warning(f"⚠️ External NLR API unreachable. Operating on offline fallback mode.")
+
+    if not api_key:
+        st.sidebar.warning("⚠️ NREL_API_KEY not configured. Operating on offline fallback mode.")
+    else:
+        session = requests.Session()
+        session.trust_env = False
+
+        try:
+            response = session.get(
+                nlr_url,
+                params=nlr_params,
+                headers={"X-Api-Key": api_key},
+                timeout=10,
+            )
+            if response.status_code == 200:
+                data = response.json()
+                stations = data.get('fuel_stations', [])
+                if stations:
+                    nlr_df = pd.DataFrame(stations)
+                    if 'ev_dc_fast_num' in nlr_df.columns:
+                        nlr_df['ev_dc_fast_num'] = pd.to_numeric(nlr_df['ev_dc_fast_num'], errors='coerce').fillna(0)
+                        dcfc_df = nlr_df[nlr_df['ev_dc_fast_num'] > 0].copy()
+                    else:
+                        dcfc_df = nlr_df.copy()
+
+                    if not dcfc_df.empty:
+                        nlr_gdf = gpd.GeoDataFrame(
+                            dcfc_df,
+                            geometry=gpd.points_from_xy(dcfc_df['longitude'], dcfc_df['latitude']),
+                            crs="EPSG:4326"
+                        )
+                        local_chargers_gdf = gpd.sjoin(nlr_gdf, county_boundaries, how="inner", predicate="intersects")
+                        if not local_chargers_gdf.empty:
+                            local_chargers_gdf["station_name"] = local_chargers_gdf["station_name"].fillna("DC Fast Charger")
+                            local_chargers_gdf["ev_network"] = local_chargers_gdf.get("ev_network", pd.Series(["Unknown Network"] * len(local_chargers_gdf))).fillna("Unknown Network")
+                            local_chargers_gdf["ev_dc_fast_num"] = local_chargers_gdf["ev_dc_fast_num"].astype(int)
+        except requests.exceptions.RequestException:
+            st.sidebar.warning("⚠️ External NLR API unreachable. Operating on offline fallback mode.")
 
     # 2. Query Supabase PostGIS for Real Transmission Lines
     trans_df = pd.DataFrame()

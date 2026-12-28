@@ -292,22 +292,35 @@ def _load_offline_chargers(
 
 def load_chargers(
     county_boundaries: gpd.GeoDataFrame,
-    api_key: str,
+    api_key: str | None = None,
     fallback_path: str | Path = "chargers.parquet",
     manifest: dict[str, Any] | None = None,
     session: requests.Session | None = None,
     timeout: int = 10,
 ) -> tuple[gpd.GeoDataFrame, dict[str, Any]]:
     """Fetch live DCFC stations from NREL/NLR API, falling back to bundled chargers.parquet on failure or empty result."""
+    cleaned_key = str(api_key).strip() if api_key is not None else ""
+    if not cleaned_key:
+        return _load_offline_chargers(
+            fallback_path=fallback_path,
+            reason="NREL_API_KEY not configured. Operating on offline fallback mode.",
+            manifest=manifest,
+        )
+
     http = session or requests.Session()
     if session is None:
         http.trust_env = False
 
-    nlr_url = f"{NLR_STATIONS_URL}?api_key={api_key}&fuel_type=ELEC&state=PA"
+    nlr_params = {"fuel_type": "ELEC", "state": "PA"}
     fallback_reason: str | None = None
 
     try:
-        response = http.get(nlr_url, timeout=timeout)
+        response = http.get(
+            NLR_STATIONS_URL,
+            params=nlr_params,
+            headers={"X-Api-Key": cleaned_key},
+            timeout=timeout,
+        )
         if response.status_code != 200:
             fallback_reason = f"NREL/NLR API returned HTTP {response.status_code}."
         else:

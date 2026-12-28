@@ -1,0 +1,25 @@
+{
+  "dataset_vintage": "CEJST v1.0 (Nov 2022) | IRS Notice 2024-20 / ANL 30C Portal (2020 Tracts)",
+  "cejst_vintage": "CEJST v1.0 (Nov 2022)",
+  "irs_30c_vintage": "IRS Notice 2024-20 / ANL 30C Portal (2020 Tracts)",
+  "census_vintage": "US Census TIGER/Line 2020 Cartographic Boundaries (500k)",
+  "counties": [
+    "42003",
+    "42007"
+  ],
+  "refreshed_at_utc": "2026-12-28T16:44:35.381347+00:00",
+  "sources": {
+    "census_tracts": "https://www2.census.gov/geo/tiger/GENZ2020/shp/cb_2020_42_tract_500k.zip",
+    "census_crosswalk": "https://www2.census.gov/geo/docs/maps-data/data/rel2020/tract/tab20_tract20_tract10_st42.txt",
+    "cejst": "https://services.arcgis.com/P3ePLMYs2RVChkJx/arcgis/rest/services/usa_november_2022/FeatureServer/0/query",
+    "irs_30c": "https://services3.arcgis.com/iG55tqjCD4FDcr5N/arcgis/rest/services/30C_Portal_April_Update/FeatureServer"
+  },
+  "counts": {
+    "total_tracts": 447,
+    "j40_dac_tracts": 110,
+    "section_30c_eligible_tracts": 207,
+    "both_j40_and_30c_tracts": 102,
+    "j40_only_tracts": 8,
+    "section_30c_only_tracts": 105
+  }
+}

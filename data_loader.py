@@ -292,22 +292,37 @@ def _load_offline_chargers(
 
 def load_chargers(
     county_boundaries: gpd.GeoDataFrame,
-    api_key: str,
+    api_key: str | None,
     fallback_path: str | Path = "chargers.parquet",
     manifest: dict[str, Any] | None = None,
     session: requests.Session | None = None,
     timeout: int = 10,
+    nlr_url: str | None = None,
+    nlr_params: dict[str, Any] | None = None,
+    nlr_headers: dict[str, str] | None = None,
 ) -> tuple[gpd.GeoDataFrame, dict[str, Any]]:
     """Fetch live DCFC stations from NREL/NLR API, falling back to bundled chargers.parquet on failure or empty result."""
+    if not api_key or not str(api_key).strip():
+        return _load_offline_chargers(
+            fallback_path=fallback_path,
+            reason="NREL_API_KEY not configured. Operating on offline fallback mode.",
+            manifest=manifest,
+        )
+
     http = session or requests.Session()
     if session is None:
         http.trust_env = False
 
-    nlr_url = f"{NLR_STATIONS_URL}?api_key={api_key}&fuel_type=ELEC&state=PA"
+    request_url = nlr_url or f"{NLR_STATIONS_URL}?api_key={api_key}&fuel_type=ELEC&state=PA"
     fallback_reason: str | None = None
 
     try:
-        response = http.get(nlr_url, timeout=timeout)
+        get_kwargs: dict[str, Any] = {"timeout": timeout}
+        if nlr_params is not None:
+            get_kwargs["params"] = nlr_params
+        if nlr_headers is not None:
+            get_kwargs["headers"] = nlr_headers
+        response = http.get(request_url, **get_kwargs)
         if response.status_code != 200:
             fallback_reason = f"NREL/NLR API returned HTTP {response.status_code}."
         else:
@@ -368,6 +383,9 @@ def compute_site_metrics(
     transmission_gdf: gpd.GeoDataFrame,
     traffic_gdf: gpd.GeoDataFrame,
     mud_gdf: gpd.GeoDataFrame,
+    tracts_gdf: gpd.GeoDataFrame | None = None,
+    tract_meta: dict | None = None,
+    tract_warnings_out: list[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Run EPSG:2272 nearest-neighbor spatial joins and compute empirical site metrics."""
     gas_m = gas_stations_gdf.to_crs(epsg=2272).reset_index(drop=True)
@@ -512,19 +530,29 @@ def compute_site_metrics(
         gas_final["nearest_mud_units"] = 0
         gas_final["mud_dist_miles"] = DEFAULT_FALLBACK_MUD_DIST_MILES
 
+    # --- VERIFIED CENSUS-TRACT SPATIAL JOIN (CEJST v1.0 & IRS SECTION 30C) ---
+    from tract_eligibility import DEFAULT_VINTAGE, assign_tract_eligibility, load_tract_dataset
+
+    if tracts_gdf is None or tract_meta is None:
+        tracts_gdf, tract_meta, tract_load_warning = load_tract_dataset()
+        if tract_load_warning and tract_warnings_out is not None and tract_load_warning not in tract_warnings_out:
+            tract_warnings_out.append(tract_load_warning)
+    gas_final, join_warnings = assign_tract_eligibility(gas_final, tracts_gdf, tract_meta)
+    if tract_warnings_out is not None:
+        tract_warnings_out.extend(w for w in join_warnings if w not in tract_warnings_out)
+
     # --- EMPIRICAL METRICS ---
     gas_final["source_lon"] = gas_final.geometry.x
     gas_final["source_lat"] = gas_final.geometry.y
 
     gas_final["real_grid_stress"] = (50.0 + (gas_final["trans_dist_miles"] * 16.5)).clip(20.0, 100.0).round(1)
-    # Out of scope for this PR: keep existing Justice40 hash unchanged
-    gas_final["is_j40_dac"] = ((gas_final.geometry.y * 7654321).astype(int) % 100) < 40
-    gas_final["j40_status"] = gas_final["is_j40_dac"].apply(lambda x: "Yes (Eligible 30C Tract)" if x else "No")
 
     gas_final["feeder_headroom_pct"] = np.clip(100.0 - (gas_final["trans_dist_miles"] * 35.0), 10.0, 95.0).round(1)
     gas_final["site_title"] = gas_final.get("name", pd.Series(["Gas Station"] * len(gas_final))).fillna(
         "Candidate Conversion Site"
     )
+
+    dataset_vintage_label = (tract_meta or {}).get("dataset_vintage", DEFAULT_VINTAGE)
 
     if not local_chargers_gdf.empty:
         chargers_final = local_chargers_gdf.to_crs(epsg=4326)
@@ -532,6 +560,11 @@ def compute_site_metrics(
         chargers_final["lat"] = chargers_final.geometry.y
         chargers_final["site_title"] = chargers_final["station_name"]
         chargers_final["ev_network"] = chargers_final["ev_network"]
+        chargers_final["tract_geoid"] = "N/A (Active Hub)"
+        chargers_final["j40_status"] = "N/A (Active Hub)"
+        chargers_final["section_30c_status"] = "N/A (Active Hub)"
+        chargers_final["qualification_basis"] = "Existing operational DCFC hub"
+        chargers_final["dataset_vintage"] = dataset_vintage_label
         chargers_final_df = pd.DataFrame(chargers_final.drop(columns=["geometry"]))
     else:
         chargers_final_df = pd.DataFrame()

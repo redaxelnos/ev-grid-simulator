@@ -137,9 +137,11 @@ def test_configured_nrel_api_key_passed_via_header_not_url(monkeypatch):
     assert not at.exception
     assert len(captured_requests) == 1
     req = captured_requests[0]
-    assert req["url"] == "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
+    assert req["url"] == "https://developer.nlr.gov/api/alt-fuel-stations/v1/nearest.json"
     assert test_key not in req["url"]
-    assert req["params"] == {"fuel_type": "ELEC", "state": "PA"}
+    assert "api_key" not in (req["params"] or {})
+    assert req["params"]["fuel_type"] == "ELEC"
+    assert req["params"]["ev_charging_level"] == "dc_fast"
     assert req["headers"] == {"X-Api-Key": test_key}
 
 

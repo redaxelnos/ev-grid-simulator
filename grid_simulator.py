@@ -243,6 +243,385 @@ def _format_provenance_badge(status: dict) -> str:
     return f"🔴 **{label}** (unavailable)"
 
 
+def _load_hud_muds(parquet_path="dlc_hud_muds.parquet"):
+    """Load HUD multi-unit dwellings from Parquet (via LAT/LON)."""
+    mud_gdf, status = load_hud_muds(parquet_path)
+    if not mud_gdf.empty:
+        return mud_gdf, status.get("detail", f"Loaded {len(mud_gdf)} HUD MUD records from {parquet_path}")
+    return gpd.GeoDataFrame(), status.get("detail", "HUD MUD dataset unavailable")
+
+def _default_dataset_status() -> dict:
+    return {
+        "manifest": {"available": False, "generated_at": None, "datasets": {}, "warning": None},
+        "warnings": [],
+        "tract_warnings": [],
+        "tract_meta": {},
+        "chargers": {
+            "source": "missing",
+            "mode": "fallback",
+            "label": "Fallback Constant",
+            "source_name": "NREL Fast-Charging Network",
+            "refreshed_at": None,
+            "count": 0,
+            "row_count": 0,
+            "is_fallback": True,
+            "detail": "Not loaded",
+            "warning": None,
+        },
+        "transmission": {
+            "source": "missing",
+            "mode": "fallback",
+            "label": "Fallback Constant",
+            "source_name": "High-Voltage Transmission Line Database",
+            "refreshed_at": None,
+            "count": 0,
+            "row_count": 0,
+            "is_fallback": True,
+            "detail": "Not loaded",
+            "warning": None,
+        },
+        "traffic": {
+            "source": "missing",
+            "mode": "fallback",
+            "label": "Fallback Constant",
+            "source_name": "PennDOT Roadway Traffic Volumes",
+            "refreshed_at": None,
+            "count": 0,
+            "row_count": 0,
+            "is_fallback": True,
+            "detail": "Not loaded",
+            "warning": None,
+        },
+        "hud_muds": {
+            "source": "missing",
+            "mode": "fallback",
+            "label": "Fallback Constant",
+            "source_name": "HUD Multi-Unit Dwelling Properties",
+            "refreshed_at": None,
+            "count": 0,
+            "row_count": 0,
+            "is_fallback": True,
+            "detail": "Not loaded",
+            "warning": None,
+        },
+    }
+# ---------------------------------------------------------
+# Grid Terminal CSS Styling
+# ---------------------------------------------------------
+st.set_page_config(layout="wide", page_title="EV Grid Command Terminal")
+
+inject_accessible_theme()
+inject_a11y_styles(theme="dark")
+
+render_heading(
+    "EV Grid Command & Empirical Analytics Terminal (DLC Footprint)", level=1, emoji="⚡"
+)
+kpi_live_region = mount_live_region("ev-kpi-status", politeness="polite")
+roi_live_region = mount_live_region("ev-roi-status", politeness="polite")
+alert_live_region = mount_live_region("ev-alert-status", politeness="assertive")
+
+# ---------------------------------------------------------
+# Sidebar Controls & Education
+# ---------------------------------------------------------
+render_heading("Visual Engine Modes", level=2, emoji="🕹️", sidebar=True)
+
+visual_mode = st.sidebar.radio(
+    "3D Telemetry Mapping Mode",
+    ["Spatial Distance (Grid Deficit)", "Provable Transmission Stress Index"],
+    help="Switch between physical distance deficit visualization and the real transmission line distance stress model.",
+)
+
+st.sidebar.markdown("---")
+render_heading("Equity & Policy Filters", level=2, emoji="⚖️", sidebar=True)
+j40_filter = st.sidebar.checkbox(
+    "Isolate Justice40 DAC Sites",
+    value=False,
+    help="Filter the map to candidate sites located within Disadvantaged Communities.",
+)
+
+with st.sidebar.expander("Methodology & Critical Context", expanded=True):
+    render_heading(
+        "Map Features: Candidate Gas Stations & Active DCFC Hubs", level=3, visual_level="compact"
+    )
+    render_semantic_list(
+        [
+            "**Active DC Fast-Charging (DCFC) Hubs:** Existing operational charging anchors with a grid deficit of zero (shown as flat core markers with stroked coverage rings in the map legend).",
+            "**Candidate Gas Station Conversion Sites:** Existing fuel stations evaluated for brownfield EV conversion, possessing paved lanes, canopies, and retail amenities (shown as height-scaled columns reflecting distance deficit or transmission stress).",
+        ]
+    )
+def _enrich_status(status: dict, *, source_map: dict[str, str] | None = None) -> dict:
+    """Ensure provenance status dicts expose both data_loader and legacy keys consistently."""
+    enriched = dict(status)
+    mode = enriched.get("mode", "fallback")
+    default_source = (source_map or {}).get(
+        mode,
+        "live"
+        if mode == "live"
+        else ("bundled" if mode == "empirical" else ("bundled_fallback" if mode == "offline_fallback" else "missing")),
+    )
+    enriched.setdefault("source", default_source)
+    enriched.setdefault("is_fallback", mode in ("fallback", "offline_fallback"))
+    row_count = int(enriched.get("row_count", enriched.get("count", 0)))
+    enriched["row_count"] = row_count
+    enriched["count"] = row_count
+    enriched.setdefault("detail", enriched.get("warning") or enriched.get("label", ""))
+    return enriched
+
+
+def _load_bundled_chargers(parquet_path="chargers.parquet"):
+    """Load bundled offline DCFC snapshot from chargers.parquet."""
+    try:
+        chargers_gdf = gpd.read_parquet(parquet_path)
+        if chargers_gdf.crs is None:
+            chargers_gdf = chargers_gdf.set_crs("EPSG:4326")
+        if chargers_gdf.empty:
+            return gpd.GeoDataFrame(
+                columns=["station_name", "ev_network", "ev_dc_fast_num", "geometry"],
+                geometry="geometry",
+                crs="EPSG:4326",
+            )
+        chargers_gdf = chargers_gdf.copy()
+        chargers_gdf["station_name"] = (
+            chargers_gdf["station_name"].fillna("DC Fast Charger")
+            if "station_name" in chargers_gdf.columns
+            else "DC Fast Charger"
+        )
+        chargers_gdf["ev_network"] = (
+            chargers_gdf["ev_network"].fillna("Unknown Network")
+            if "ev_network" in chargers_gdf.columns
+            else "Unknown Network"
+        )
+        if "ev_dc_fast_num" in chargers_gdf.columns:
+            chargers_gdf["ev_dc_fast_num"] = (
+                pd.to_numeric(chargers_gdf["ev_dc_fast_num"], errors="coerce").fillna(1).astype(int)
+            )
+        else:
+            chargers_gdf["ev_dc_fast_num"] = 1
+        return chargers_gdf
+    except Exception:
+        return gpd.GeoDataFrame(
+            columns=["station_name", "ev_network", "ev_dc_fast_num", "geometry"],
+            geometry="geometry",
+            crs="EPSG:4326",
+        )
+
+def _load_bundled_chargers(parquet_path: str = "chargers.parquet") -> gpd.GeoDataFrame:
+    """Load bundled offline fast-charger snapshot."""
+    try:
+        chargers_gdf = gpd.read_parquet(parquet_path)
+        if chargers_gdf.crs is None:
+            chargers_gdf = chargers_gdf.set_crs("EPSG:4326")
+        if chargers_gdf.empty:
+            return gpd.GeoDataFrame(
+                columns=["station_name", "ev_network", "ev_dc_fast_num", "geometry"],
+                geometry="geometry",
+                crs="EPSG:4326",
+            )
+        chargers_gdf = chargers_gdf.copy()
+        if "station_name" in chargers_gdf.columns:
+            chargers_gdf["station_name"] = chargers_gdf["station_name"].fillna("DC Fast Charger")
+        else:
+            chargers_gdf["station_name"] = "DC Fast Charger"
+        if "ev_network" in chargers_gdf.columns:
+            chargers_gdf["ev_network"] = chargers_gdf["ev_network"].fillna("Unknown Network")
+        else:
+            chargers_gdf["ev_network"] = "Unknown Network"
+        if "ev_dc_fast_num" in chargers_gdf.columns:
+            chargers_gdf["ev_dc_fast_num"] = (
+                pd.to_numeric(chargers_gdf["ev_dc_fast_num"], errors="coerce").fillna(1).astype(int)
+            )
+        else:
+            chargers_gdf["ev_dc_fast_num"] = 1
+        return chargers_gdf
+    except Exception:
+        return gpd.GeoDataFrame(
+            columns=["station_name", "ev_network", "ev_dc_fast_num", "geometry"],
+            geometry="geometry",
+            crs="EPSG:4326",
+        )
+
+
+def _load_hud_muds(
+    parquet_path: str = "dlc_hud_muds.parquet",
+    csv_path: str = "dlc_hud_muds.csv",
+) -> tuple[gpd.GeoDataFrame, str]:
+    """Load HUD Multi-Unit Dwelling properties with geographic coordinates."""
+    try:
+        mud_df = pd.read_parquet(parquet_path)
+        if "LAT" in mud_df.columns and "LON" in mud_df.columns:
+            mud_df = mud_df.copy()
+            mud_df["LAT"] = pd.to_numeric(mud_df["LAT"], errors="coerce")
+            mud_df["LON"] = pd.to_numeric(mud_df["LON"], errors="coerce")
+            mud_df = mud_df.dropna(subset=["LAT", "LON"])
+            if mud_df.empty:
+                return gpd.GeoDataFrame(), "No valid coordinates found in HUD Multi-Unit Dwelling dataset"
+            mud_gdf = gpd.GeoDataFrame(
+                mud_df,
+                geometry=gpd.points_from_xy(mud_df["LON"], mud_df["LAT"]),
+                crs="EPSG:4326",
+            )
+            return mud_gdf, f"Loaded {len(mud_gdf)} HUD Multi-Unit Dwelling records"
+        mud_gdf = gpd.read_parquet(parquet_path)
+        if not mud_gdf.empty and mud_gdf.crs is None:
+            mud_gdf = mud_gdf.set_crs("EPSG:4326")
+        return mud_gdf, f"Loaded {len(mud_gdf)} HUD Multi-Unit Dwelling records"
+    except Exception:
+        try:
+            mud_df = pd.read_csv(csv_path)
+            mud_df = mud_df.copy()
+            mud_df["LAT"] = pd.to_numeric(mud_df["LAT"], errors="coerce")
+            mud_df["LON"] = pd.to_numeric(mud_df["LON"], errors="coerce")
+            mud_df = mud_df.dropna(subset=["LAT", "LON"])
+            if mud_df.empty:
+                return gpd.GeoDataFrame(), "No valid coordinates found in HUD Multi-Unit Dwelling dataset"
+            mud_gdf = gpd.GeoDataFrame(
+                mud_df,
+                geometry=gpd.points_from_xy(mud_df["LON"], mud_df["LAT"]),
+                crs="EPSG:4326",
+            )
+            return mud_gdf, f"Loaded {len(mud_gdf)} HUD Multi-Unit Dwelling records"
+        except Exception as exc:
+            return gpd.GeoDataFrame(), f"HUD Multi-Unit Dwelling dataset unavailable ({type(exc).__name__})"
+    render_heading("Why a 2.0 Mile Threshold?", level=3, visual_level="compact")
+    render_semantic_list(
+        [
+            "In urban topologies like Allegheny County, a 2-mile spatial gap is a structural barrier. For the 30%+ of residents in multi-unit dwellings (MUDs) who cannot charge at home, driving over 2 miles is infeasible.",
+        ]
+    )
+
+    render_heading("Grid Thermal Limits & Make-Ready Upgrades", level=3, visual_level="compact")
+    render_semantic_list(
+        [
+            "A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. Sites classified as **Critical Transmission Constraint** require utility Make-Ready upgrades.",
+        ]
+    )
+
+    render_heading(
+        "Justice40 & IRS Section 30C Tract Verification", level=3, visual_level="compact"
+    )
+    render_semantic_list(
+        [
+            "**Justice40 Disadvantaged Communities (CEJST v1.0, Nov 2022):** Candidate sites are spatially joined via GeoPandas point-in-polygon against official 2020 Census Tracts mapped to CEJST v1.0 designations (`is_j40_dac`).",
+            "**IRS Section 30C Eligible Tracts (IRS Notice 2024-20 / ANL 30C Portal, 2020 Tracts):** Evaluated independently (`is_30c_eligible`) for Low-Income Community (NMTC) or Non-Urban tract criteria.",
+            "**No Synthetic Fallbacks:** If tract boundaries are missing or a site falls outside verified coverage, eligibility is marked *Unverified* and Section 30C credit estimates are forced to `$0`.",
+        ]
+    )
+def _load_hud_muds(parquet_path="dlc_hud_muds.parquet", csv_path="dlc_hud_muds.csv"):
+    """Load HUD multi-unit dwellings from Parquet (via LAT/LON) with GeoParquet/CSV fallback."""
+    try:
+        mud_df = pd.read_parquet(parquet_path)
+        if "LAT" in mud_df.columns and "LON" in mud_df.columns:
+            mud_df = mud_df.copy()
+            mud_df["LAT"] = pd.to_numeric(mud_df["LAT"], errors="coerce")
+            mud_df["LON"] = pd.to_numeric(mud_df["LON"], errors="coerce")
+            mud_df = mud_df.dropna(subset=["LAT", "LON"])
+            if mud_df.empty:
+                return gpd.GeoDataFrame(), f"No valid LAT/LON coordinates in {parquet_path}"
+            mud_gdf = gpd.GeoDataFrame(
+                mud_df,
+                geometry=gpd.points_from_xy(mud_df["LON"], mud_df["LAT"]),
+                crs="EPSG:4326",
+            )
+            return mud_gdf, f"Loaded {len(mud_gdf)} HUD MUD records from {parquet_path}"
+        mud_gdf = gpd.read_parquet(parquet_path)
+        if not mud_gdf.empty and mud_gdf.crs is None:
+            mud_gdf = mud_gdf.set_crs("EPSG:4326")
+        return mud_gdf, f"Loaded {len(mud_gdf)} HUD MUD records from {parquet_path}"
+    except Exception:
+        try:
+            mud_df = pd.read_csv(csv_path)
+            mud_df = mud_df.copy()
+            mud_df["LAT"] = pd.to_numeric(mud_df["LAT"], errors="coerce")
+            mud_df["LON"] = pd.to_numeric(mud_df["LON"], errors="coerce")
+            mud_df = mud_df.dropna(subset=["LAT", "LON"])
+            if mud_df.empty:
+                return gpd.GeoDataFrame(), f"No valid LAT/LON coordinates in {csv_path}"
+            mud_gdf = gpd.GeoDataFrame(
+                mud_df,
+                geometry=gpd.points_from_xy(mud_df["LON"], mud_df["LAT"]),
+                crs="EPSG:4326",
+            )
+            return mud_gdf, f"Loaded {len(mud_gdf)} HUD MUD records from {csv_path}"
+        except Exception as exc:
+            return gpd.GeoDataFrame(), f"HUD MUD dataset unavailable ({type(exc).__name__})"
+
+
+def _load_traffic(parquet_path="dlc_traffic.parquet", csv_path="dlc_traffic.csv"):
+    """Load PennDOT traffic GeoParquet when geometry is present, else return empty GeoDataFrame."""
+    try:
+        traffic_gdf = gpd.read_parquet(parquet_path)
+        if not traffic_gdf.empty and traffic_gdf.crs is None:
+            traffic_gdf = traffic_gdf.set_crs("EPSG:4326")
+        if not traffic_gdf.empty and traffic_gdf.geometry is not None and not traffic_gdf.geometry.isna().all():
+            return traffic_gdf, f"Loaded {len(traffic_gdf)} PennDOT roadway segments from {parquet_path}"
+        return gpd.GeoDataFrame(), f"Traffic geometry unavailable in {parquet_path}"
+    except Exception:
+        try:
+            traffic_df = pd.read_csv(csv_path)
+            if "geometry" in traffic_df.columns:
+                traffic_gdf = gpd.GeoDataFrame(
+                    traffic_df,
+                    geometry=traffic_df["geometry"].apply(wkt.loads),
+                    crs="EPSG:4326",
+                )
+                if not traffic_gdf.empty:
+                    return traffic_gdf, f"Loaded {len(traffic_gdf)} PennDOT roadway segments from {csv_path}"
+        except Exception:
+            pass
+        return gpd.GeoDataFrame(), f"Traffic geometry unavailable in {parquet_path}"
+def _load_traffic(
+    parquet_path: str = "dlc_traffic.parquet",
+    csv_path: str = "dlc_traffic.csv",
+) -> tuple[gpd.GeoDataFrame, str]:
+    """Load PennDOT roadway traffic geometries when present."""
+    try:
+        traffic_gdf = gpd.read_parquet(parquet_path)
+        if not traffic_gdf.empty and traffic_gdf.crs is None:
+            traffic_gdf = traffic_gdf.set_crs("EPSG:4326")
+        if not traffic_gdf.empty and traffic_gdf.geometry is not None and not traffic_gdf.geometry.isna().all():
+            return traffic_gdf, f"Loaded {len(traffic_gdf)} PennDOT roadway segments"
+        return gpd.GeoDataFrame(), "PennDOT roadway traffic geometry unavailable"
+    except Exception:
+        try:
+            traffic_df = pd.read_csv(csv_path)
+            if "geometry" in traffic_df.columns:
+                traffic_gdf = gpd.GeoDataFrame(
+                    traffic_df,
+                    geometry=traffic_df["geometry"].apply(wkt.loads),
+                    crs="EPSG:4326",
+                )
+                if not traffic_gdf.empty:
+                    return traffic_gdf, f"Loaded {len(traffic_gdf)} PennDOT roadway segments"
+        except Exception:
+            pass
+        return gpd.GeoDataFrame(), "PennDOT roadway traffic geometry unavailable"
+
+
+def format_traffic_display(selected_site: dict | None, traffic_status: dict) -> tuple[str, str]:
+    """Format Average Annual Daily Traffic and commercial truck share for the site dossier."""
+    is_fallback = traffic_status.get("is_fallback", True)
+    aadt_val = selected_site.get("aadt_index") if selected_site else None
+    trk_val = selected_site.get("trk_pct") if selected_site else None
+    render_heading("Empirical Data Integration & Live Provenance", level=3, visual_level="compact")
+    render_semantic_list(
+        [
+            "**PennDOT AADT (`dlc_traffic.parquet`):** Spatially joins verified traffic volume (`CUR_AADT`) and truck percentages (`TRK_PCT`) across Allegheny and Beaver counties.",
+            "**HUD MUD Density (`dlc_hud_muds.parquet`):** Links multi-unit dwelling unit counts (`TOTAL_UNIT_COUNT`) to evaluate apartment charging demand.",
+            "**NREL/NLR DCFC Network (`chargers.parquet` fallback):** Queries live PA DCFC hubs with automatic fallback to the bundled offline snapshot when unreachable.",
+            "**Supabase PostGIS Transmission:** Calculates physical distances to high-voltage transmission lines.",
+            "**Section 30C Planning Estimates:** Credit calculations are planning estimates based on published IRS census-tract guidance (`IRS Notice 2024-20`) and do **not** constitute formal tax or legal advice.",
+        ]
+    )
+    provenance_sidebar_placeholder = st.empty()
+
+st.sidebar.markdown("---")
+render_heading("Spatial Parameters", level=2, emoji="📐", sidebar=True)
+show_arcs = st.sidebar.checkbox("Render Kinetic Deficit Arcs", value=True)
+camera_pitch = st.sidebar.slider("Camera Pitch", min_value=30, max_value=60, value=52, step=1)
+camera_bearing = st.sidebar.slider(
+    "Camera Rotation", min_value=-180, max_value=180, value=-22, step=2
+)
+
 def _load_hud_muds(parquet_path="dlc_hud_muds.parquet", csv_path="dlc_hud_muds.csv"):
     """Load HUD multi-unit dwellings from Parquet (via LAT/LON) with CSV fallback."""
     mud_gdf, status = load_hud_muds(parquet_path)

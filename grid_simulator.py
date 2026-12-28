@@ -1078,12 +1078,24 @@ avg_aadt_val = (
 )
 
 col1.metric("Total Candidate Sites", f"{len(candidate_df):,}")
-col2.metric(
-    metric_label,
-    "Unavailable" if metric_val is None else f"{metric_val:,}",
-    delta="Incomplete (source unavailable)" if metric_val is None else None,
-    delta_color="off" if metric_val is None else "inverse",
-)
+with col2:
+    if metric_val is None:
+        st.metric(
+            metric_label,
+            "Unavailable",
+            delta="Incomplete (source unavailable)",
+            delta_color="off",
+        )
+    elif metric_val > 0:
+        with st.container(key="critical_kpi_alert"):
+            st.metric(
+                metric_label,
+                f"{metric_val:,}",
+                delta="Action required",
+                delta_color="inverse",
+            )
+    else:
+        st.metric(metric_label, f"{metric_val:,}", delta="Clear", delta_color="off")
 col3.metric("Justice40 DAC Sites (CEJST)", f"{j40_eligible_count:,}")
 col4.metric("IRS 30C Eligible Sites", f"{irs_30c_eligible_count:,}")
 
@@ -1243,7 +1255,7 @@ view_state = pdk.ViewState(
 tooltip = {
     "html": (
         "<b>{site_title}</b><br/>"
-        "Census Tract GEOID: <code>{tract_geoid}</code><br/>"
+        'Census Tract GEOID: <code style="font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;">{tract_geoid}</code><br/>'
         "Justice40 DAC: <b>{j40_status}</b><br/>"
         "IRS Section 30C: <b>{section_30c_status}</b><br/>"
         "Basis: {qualification_basis}<br/>"

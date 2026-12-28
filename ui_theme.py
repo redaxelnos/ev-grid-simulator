@@ -13,7 +13,9 @@ from __future__ import annotations
 #   - text_primary (#c9d1d9): 12.26:1 / 11.21:1 (passes G18 >= 4.5:1)
 #   - text_muted (#8b949e):    6.15:1 /  5.62:1 (passes G18 >= 4.5:1)
 #   - text_bright (#ffffff):  18.92:1 / 17.30:1 (passes G18 >= 4.5:1)
-#   - metric_value (#00ff88): 14.11:1 / 12.90:1 (passes G18 >= 4.5:1 & G145 >= 3.0:1)
+#   - metric_value (#f0f6fc): 17.80:1 / 16.27:1 (passes G18 >= 4.5:1 & G145 >= 3.0:1)
+#   - metric_alert (#ff7b72):  7.51:1 /  6.87:1 (passes G18 >= 4.5:1)
+#   - metric_warning (#f5a623): 9.65:1 / 8.82:1 (passes G18 >= 4.5:1)
 #   - accent_primary (#58a6ff): 7.49:1 /  6.85:1 (passes G18 >= 4.5:1)
 #   - accent_soft (#a5d6ff):  12.31:1 / 11.25:1 (passes G18 >= 4.5:1)
 #   - badge_fg (#58a6ff) on badge_bg (#1f2937): 5.81:1 (passes G18 >= 4.5:1)
@@ -24,7 +26,9 @@ THEME_TOKENS: dict[str, str] = {
     "text_primary": "#c9d1d9",
     "text_muted": "#8b949e",
     "text_bright": "#ffffff",
-    "metric_value": "#00ff88",
+    "metric_value": "#f0f6fc",
+    "metric_alert": "#ff7b72",
+    "metric_warning": "#f5a623",
     "accent_primary": "#58a6ff",
     "accent_soft": "#a5d6ff",
     "border_subtle": "#30363d",
@@ -43,18 +47,23 @@ def get_accessible_css(include_iso_badge: bool = False) -> str:
         badge_css = """
     .iso-badge {
         background-color: var(--grid-badge-bg);
-        color: var(--grid-badge-fg);
-        padding: 0.2rem 0.5rem;
+        color: var(--grid-text-primary);
+        padding: 0.25rem 0.625rem;
         border-radius: 0.25rem;
-        font-size: 0.75rem;
+        font-size: 0.875rem;
         line-height: 1.4;
-        font-family: 'Consolas', monospace;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         border: 1px solid var(--grid-border);
         display: inline-block;
         margin: 0.125rem;
         max-width: 100%;
         white-space: normal;
         overflow-wrap: break-word;
+    }
+    .iso-badge code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.8125rem;
+        color: var(--grid-badge-fg);
     }
 """
 
@@ -67,6 +76,8 @@ def get_accessible_css(include_iso_badge: bool = False) -> str:
         --grid-text-muted: {t["text_muted"]};
         --grid-text-bright: {t["text_bright"]};
         --grid-metric-value: {t["metric_value"]};
+        --grid-metric-alert: {t["metric_alert"]};
+        --grid-metric-warning: {t["metric_warning"]};
         --grid-accent-primary: {t["accent_primary"]};
         --grid-accent-soft: {t["accent_soft"]};
         --grid-border: {t["border_subtle"]};
@@ -78,14 +89,24 @@ def get_accessible_css(include_iso_badge: bool = False) -> str:
 
     [data-testid="stMetricValue"],
     [data-testid="stMetricValue"] > div {{
-        font-family: 'Consolas', monospace;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        font-variant-numeric: tabular-nums;
         font-size: 1.75rem;
         line-height: 1.25;
         color: var(--grid-metric-value);
-        text-shadow: 0 0 0.5rem rgba(0, 255, 136, 0.3);
         white-space: normal;
         overflow: visible;
         overflow-wrap: anywhere;
+    }}
+
+    .st-key-critical_kpi_alert [data-testid="stMetricValue"],
+    .st-key-critical_kpi_alert [data-testid="stMetricValue"] > div {{
+        color: var(--grid-metric-alert);
+    }}
+
+    .st-key-critical_kpi_alert [data-testid="stMetric"] {{
+        border-left: 0.1875rem solid var(--grid-metric-warning);
+        padding-left: 0.75rem;
     }}
 
     [data-testid="stMetricLabel"],
@@ -138,13 +159,13 @@ def inject_accessible_theme(include_iso_badge: bool = False) -> None:
 
 
 def get_pydeck_tooltip_style() -> dict[str, str]:
-    """Return WCAG-compliant PyDeck tooltip style with paired colors and rem sizing."""
+    """Return WCAG-compliant PyDeck tooltip style with paired colors and rem sans-serif sizing."""
     return {
         "color": THEME_TOKENS["text_bright"],
         "backgroundColor": THEME_TOKENS["bg_primary"],
         "border": f"1px solid {THEME_TOKENS['border_subtle']}",
-        "fontFamily": "Consolas, monospace",
-        "fontSize": "0.75rem",
-        "lineHeight": "1.4",
-        "padding": "0.5rem 0.75rem",
+        "fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+        "fontSize": "0.875rem",
+        "lineHeight": "1.45",
+        "padding": "0.625rem 0.75rem",
     }

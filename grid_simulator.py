@@ -9,20 +9,19 @@ import json
 import warnings
 from shapely.geometry import shape
 from shapely import wkt
-from a11y_helpers import (
-    inject_a11y_styles,
-    mount_live_region,
-    render_heading,
-    render_semantic_list,
-    decorative_icon,
-    inject_a11y_styles,
-    render_accessible_table,
-    render_heading,
-    render_viz_summary,
 from a11y_controls import (
     render_map_navigation_controls,
     render_synced_selectbox,
     sync_selection_from_map,
+)
+from a11y_helpers import (
+    decorative_icon,
+    inject_a11y_styles,
+    mount_live_region,
+    render_accessible_table,
+    render_heading,
+    render_semantic_list,
+    render_viz_summary,
 )
 
 warnings.filterwarnings('ignore')
@@ -42,12 +41,10 @@ st.markdown("""
 """, unsafe_allow_html=True)
 inject_a11y_styles(theme="dark")
 
-st.title("⚡ EV Grid Command & Empirical Analytics Terminal (DLC Footprint)")
-inject_a11y_styles()
+render_heading("EV Grid Command & Empirical Analytics Terminal (DLC Footprint)", level=1, emoji="⚡")
 kpi_live_region = mount_live_region("ev-kpi-status", politeness="polite")
 roi_live_region = mount_live_region("ev-roi-status", politeness="polite")
 alert_live_region = mount_live_region("ev-alert-status", politeness="assertive")
-render_heading("EV Grid Command & Empirical Analytics Terminal (DLC Footprint)", level=1, emoji="⚡")
 
 # ---------------------------------------------------------
 # Sidebar Controls & Education
@@ -68,17 +65,12 @@ j40_filter = st.sidebar.checkbox(
     help="Filter the map to candidate sites located within Disadvantaged Communities."
 )
 
-with st.sidebar.expander("🧠 Methodology & Critical Context", expanded=True):
+with st.sidebar.expander("Methodology & Critical Context", expanded=True):
     render_heading("The Visual Metaphor: Pillars vs. Glowing Pads", level=3, visual_level="compact")
     render_semantic_list([
         "**Neon Green Glowing Pads:** These represent active DC Fast-Charging hubs (grid deficit = 0; network anchors).",
         "**Extruded 3D Pillars:** Candidate gas station brownfield conversions possessing paved lanes, high canopies, and retail amenities.",
     ])
-with st.sidebar.expander("Methodology & Critical Context", expanded=True):
-    st.markdown("""
-    **The Visual Metaphor: Pillars vs. Glowing Pads**
-    *   **Neon Green Glowing Pads:** These represent active DC Fast-Charging hubs (grid deficit = 0; network anchors).
-    *   **Extruded 3D Pillars:** Candidate gas station brownfield conversions possessing paved lanes, high canopies, and retail amenities.
 
     render_heading("Why a 2.0 Mile Threshold?", level=3, visual_level="compact")
     render_semantic_list([
@@ -644,41 +636,8 @@ with tab_chargers:
     )
 
 # ---------------------------------------------------------
-# Dynamic Bottom Drawer: Empirical Site Dossier & ROI Engine
-# ---------------------------------------------------------
-st.markdown("---")
-render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, emoji="📋")
-
-site_lookup = {}
-selector_options = [""]
-selector_labels = {"": "Select a site from the list or click a marker on the map..."}
-
-if not candidate_df.empty:
-    for idx, row in candidate_df.iterrows():
-        key = f"candidate::{idx}"
-        site_lookup[key] = ("candidate", row.to_dict())
-        selector_options.append(key)
-        selector_labels[key] = (
-            f"Candidate: {row['site_title']} — {row['status']} "
-            f"(DCFC: {row['dist_miles']} mi, Stress: {row['real_grid_stress']})"
-        )
-
-if not chargers_df.empty:
-    for idx, row in chargers_df.iterrows():
-        key = f"charger::{idx}"
-        site_lookup[key] = ("charger", row.to_dict())
-        selector_options.append(key)
-        selector_labels[key] = (
-            f"Active DCFC: {row['site_title']} ({row.get('ev_network', 'Unknown Network')})"
-        )
-
-map_clicked_site = None
-map_clicked_type = None
-map_selection_sig = None
 # Synchronized Keyboard & Pointer Site Catalog
 # ---------------------------------------------------------
-st.markdown("---")
-render_heading("📋 Empirical Site Due Diligence Dossier & ROI Engine", level=2, visual_level=3)
 site_catalog = {}
 site_labels = {}
 site_coords = {}
@@ -730,43 +689,6 @@ map_selected_id = None
 if map_selection and getattr(map_selection, "selection", None):
     sel_objects = map_selection.selection.get("objects", {})
     if sel_objects.get("candidate_sites"):
-        map_clicked_site = sel_objects["candidate_sites"][0]
-        map_clicked_type = "candidate"
-        map_selection_sig = (
-            "candidate",
-            map_clicked_site.get("site_title"),
-            map_clicked_site.get("source_lat"),
-            map_clicked_site.get("source_lon"),
-        )
-    elif sel_objects.get("charger_core"):
-        map_clicked_site = sel_objects["charger_core"][0]
-        map_clicked_type = "charger"
-        map_selection_sig = (
-            "charger",
-            map_clicked_site.get("site_title"),
-            map_clicked_site.get("lat"),
-            map_clicked_site.get("lon"),
-        )
-
-if map_selection_sig and st.session_state.get("ev_last_map_sig") != map_selection_sig:
-    st.session_state["ev_last_map_sig"] = map_selection_sig
-    matched_key = ""
-    for key, (stype, sdata) in site_lookup.items():
-        if stype == map_clicked_type and sdata.get("site_title") == map_clicked_site.get("site_title"):
-            matched_key = key
-            break
-    if matched_key:
-        st.session_state["ev_keyboard_site_selector"] = matched_key
-
-if st.session_state.get("ev_keyboard_site_selector") not in selector_options:
-    st.session_state["ev_keyboard_site_selector"] = ""
-
-chosen_key = st.selectbox(
-    "Inspect Site (Keyboard & Screen Reader Selector)",
-    options=selector_options,
-    format_func=lambda k: selector_labels.get(k, k),
-    key="ev_keyboard_site_selector",
-    help="Use keyboard arrows and Enter to inspect any candidate site or active DCFC hub without pointer hover or map clicking.",
         map_raw_site = sel_objects["candidate_sites"][0]
         map_raw_type = "candidate"
         map_selected_id = _match_clicked_site_id(map_raw_site, "candidate")
@@ -787,10 +709,10 @@ active_site_id = sync_selection_from_map(
 # Dynamic Bottom Drawer: Empirical Site Dossier & ROI Engine
 # ---------------------------------------------------------
 st.markdown("---")
-st.subheader("📋 Empirical Site Due Diligence Dossier & ROI Engine")
+render_heading("Empirical Site Due Diligence Dossier & ROI Engine", level=2, visual_level=3, emoji="📋")
 
 chosen_site_id = render_synced_selectbox(
-    label="⌨️ Site Selector (Search Candidate Gas Stations & Active Charger Hubs)",
+    label="Site Selector (Search Candidate Gas Stations & Active Charger Hubs)",
     options=list(site_catalog.keys()),
     format_func=lambda sid: site_labels.get(sid, str(sid)),
     state_prefix="ev_site",
@@ -804,12 +726,6 @@ chosen_site_id = render_synced_selectbox(
 
 selected_site = None
 site_type = None
-
-if chosen_key and chosen_key in site_lookup:
-    site_type, selected_site = site_lookup[chosen_key]
-elif map_clicked_site:
-    selected_site = map_clicked_site
-    site_type = map_clicked_type
 effective_site_id = chosen_site_id or active_site_id
 if effective_site_id and effective_site_id in site_catalog:
     site_type, selected_site = site_catalog[effective_site_id]
@@ -834,7 +750,6 @@ if selected_site:
             
     with col_b:
         if site_type == "candidate":
-            render_heading("⚡ Grid & MUD Density Telemetry", level=4)
             render_heading("Grid & MUD Density Telemetry", level=4, emoji="⚡")
             st.markdown(f"**Transmission Gap:** `~{selected_site.get('trans_dist_miles', 0.0)} miles [PostGIS]`")
             st.markdown(f"**Feeder Thermal Headroom:** `{selected_site.get('feeder_headroom_pct', 0.0)}%`")
@@ -849,13 +764,11 @@ if selected_site:
             else:
                  st.success("Stable Feeder Capacity: High hosting capacity available.")
         else:
-            render_heading("⚡ Operating Grid Anchor Telemetry", level=4)
             render_heading("Operating Grid Anchor Telemetry", level=4, emoji="⚡")
             st.success("Active Load Verified: Fully operational DC Fast Charging hub.")
             st.markdown("**Grid Deficit:** `0.00 miles` (System Baseline Node)")
             
     with col_c:
-        render_heading("⚙️ Section 30C Tax Credit & ROI Calculator", level=4)
         render_heading("Section 30C Tax Credit & ROI Calculator", level=4, emoji="⚙️")
         if site_type == "candidate":
             ports = st.number_input("Active Ports", min_value=2, max_value=20, value=4, step=2)
@@ -890,29 +803,20 @@ if selected_site:
             
             st.markdown("---")
             st.markdown(f"**Gross CAPEX:** `${int(gross_capex):,}`")
-            st.markdown(f"🏛️ **Section 30C Tax Credit:** `- ${int(tax_credit):,}`")
-            st.markdown(f"💰 **Net Project CAPEX:** **`${int(net_capex):,}`**")
+            st.markdown(f"{decorative_icon('🏛️')} **Section 30C Tax Credit:** `- ${int(tax_credit):,}`", unsafe_allow_html=True)
+            st.markdown(f"{decorative_icon('💰')} **Net Project CAPEX:** **`${int(net_capex):,}`**", unsafe_allow_html=True)
             roi_live_region.announce(
                 f"Section 30C ROI updated for {selected_site.get('site_title', 'Unknown Site')} "
                 f"({ports} ports at {power}): Gross CAPEX ${int(gross_capex):,}, "
                 f"tax credit ${int(tax_credit):,}, net CAPEX ${int(net_capex):,}."
             )
         else:
-            st.markdown("✅ **Grid Capacity:** Verified active load profile.")
-            st.markdown("✅ **Site Permitting:** Complete and Operational.")
+            st.markdown(f"{decorative_icon('✅')} **Grid Capacity:** Verified active load profile.", unsafe_allow_html=True)
+            st.markdown(f"{decorative_icon('✅')} **Site Permitting:** Complete and Operational.", unsafe_allow_html=True)
             roi_live_region.announce(
                 f"Active charging hub selected: {selected_site.get('site_title', 'Unknown Site')}."
             )
 
 else:
     roi_live_region.clear()
-    st.info("👆 Click any 3D pillar (candidate gas station) or green pad (active EV charger) on the map to load its empirical due diligence dossier here.")
-            st.markdown(f"{decorative_icon('🏛️')} **Section 30C Tax Credit:** `- ${int(tax_credit):,}`", unsafe_allow_html=True)
-            st.markdown(f"{decorative_icon('💰')} **Net Project CAPEX:** **`${int(net_capex):,}`**", unsafe_allow_html=True)
-        else:
-            st.markdown(f"{decorative_icon('✅')} **Grid Capacity:** Verified active load profile.", unsafe_allow_html=True)
-            st.markdown(f"{decorative_icon('✅')} **Site Permitting:** Complete and Operational.", unsafe_allow_html=True)
-
-else:
-    st.info("Click any 3D pillar (candidate gas station) or green pad (active EV charger) on the map, or choose a site from the keyboard selector above, to load its empirical due diligence dossier here.")
-    st.info("👆 Click any 3D pillar (candidate gas station) or green pad (active EV charger) on the map, or choose a site using the keyboard-accessible **Site Selector** above, to load its empirical due diligence dossier here.")
+    st.info("Click any 3D pillar (candidate gas station) or green pad (active EV charger) on the map, or choose a site using the keyboard-accessible **Site Selector** above, to load its empirical due diligence dossier here.")

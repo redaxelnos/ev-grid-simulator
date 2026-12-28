@@ -1,9 +1,12 @@
 # Local Streamlit secrets (never commit real credentials)
 .streamlit/secrets.toml
+.env
 
 # Python artifacts
 __pycache__/
 *.py[cod]
 .venv/
 venv/
-.env
+
+# OS artifacts
+.DS_Store

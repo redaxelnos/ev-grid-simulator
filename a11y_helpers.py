@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, Union
 import pandas as pd
 import streamlit as st
 
-_BULLET_PREFIX_RE = re.compile(r"^\s*(?:[•▪◦●‣⁃\-*]+)\s+")
+_BULLET_PREFIX_RE = re.compile(r"^\s*(?:[•▪◦●‣\u2043\-*]+)\s+")
 
 _SHARED_HEADING_SR_CSS = """
     .a11y-heading {
@@ -76,14 +76,16 @@ def build_heading_html(
 
     if visual_level is None:
         size_class = f"a11y-h{level}"
-    elif isinstance(visual_level, int) and not isinstance(visual_level, bool) and 1 <= visual_level <= 6:
+    elif (
+        isinstance(visual_level, int)
+        and not isinstance(visual_level, bool)
+        and 1 <= visual_level <= 6
+    ):
         size_class = f"a11y-h{visual_level}"
     elif visual_level == "compact":
         size_class = "a11y-h-compact"
     else:
-        raise ValueError(
-            f"visual_level must be 1..6, 'compact', or None, got {visual_level!r}"
-        )
+        raise ValueError(f"visual_level must be 1..6, 'compact', or None, got {visual_level!r}")
 
     classes = ["a11y-heading", size_class]
     if extra_class:
@@ -409,7 +411,9 @@ def render_viz_summary(
     region_label: str | None = None,
 ) -> None:
     """Render a dynamic plain-text summary directly beneath a visualization."""
-    st.markdown(build_summary_html(title, summary_text, region_label=region_label), unsafe_allow_html=True)
+    st.markdown(
+        build_summary_html(title, summary_text, region_label=region_label), unsafe_allow_html=True
+    )
 
 
 def build_accessible_table_html(
@@ -439,8 +443,7 @@ def build_accessible_table_html(
     fmt_map = formatters or {}
 
     header_cells = "".join(
-        f'<th scope="col">{html.escape(str(labels.get(col, col)))}</th>'
-        for col in selected_cols
+        f'<th scope="col">{html.escape(str(labels.get(col, col)))}</th>' for col in selected_cols
     )
 
     body_rows = []
@@ -513,7 +516,7 @@ def render_accessible_table(
     end_idx = min(start_idx + page_size, total_rows)
     page_df = df.iloc[start_idx:end_idx]
 
-    full_caption = f"{caption} (Showing rows {start_idx + 1}–{end_idx} of {total_rows:,})"
+    full_caption = f"{caption} (Showing rows {start_idx + 1}\u2013{end_idx} of {total_rows:,})"
     st.markdown(
         build_accessible_table_html(
             page_df,

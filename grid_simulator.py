@@ -9,11 +9,7 @@ import numpy as np
 import pandas as pd
 import psycopg2
 import pydeck as pdk
-import requests  # noqa: F401
-import streamlit as st
-from shapely.geometry import shape
 import requests
-from shapely import wkt
 from shapely.geometry import shape
 import streamlit as st
 
@@ -48,8 +44,6 @@ from tract_eligibility import (
 from ui_theme import get_pydeck_tooltip_style, inject_accessible_theme
 
 logger = logging.getLogger(__name__)
-
-warnings.filterwarnings('ignore')
 if not logger.handlers:
     _stderr_handler = logging.StreamHandler(sys.stderr)
     _stderr_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
@@ -62,67 +56,11 @@ CACHE_TTL_SECONDS = 3600
 NREL_NEAREST_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1/nearest.json"
 NREL_ALL_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
 
-CACHE_TTL_SECONDS = 3600
-
-
-def _enrich_dataset_status(status: dict) -> dict:
-    """Ensure provenance status dicts expose both mode/row_count and source/is_fallback/count/detail."""
-    enriched = dict(status)
-    mode = enriched.get("mode", "fallback")
-    row_count = int(enriched.get("row_count", enriched.get("count", 0)) or 0)
-    enriched["row_count"] = row_count
-    enriched["count"] = row_count
-    if "source" not in enriched:
-        if mode == "live":
-            enriched["source"] = "live"
-        elif mode == "empirical":
-            enriched["source"] = "bundled"
-        elif mode == "offline_fallback":
-            enriched["source"] = "bundled_fallback"
-        else:
-            enriched["source"] = "missing"
-    if "is_fallback" not in enriched:
-        enriched["is_fallback"] = mode not in ("live", "empirical")
-    if "detail" not in enriched:
-        enriched["detail"] = enriched.get("warning") or enriched.get("label", "")
-    return enriched
-
-
-def _load_hud_muds(parquet_path="dlc_hud_muds.parquet"):
-    """Load HUD multi-unit dwellings from Parquet (via LAT/LON)."""
-    mud_gdf, status = load_hud_muds(parquet_path)
-    if not mud_gdf.empty:
-        return mud_gdf, f"Loaded {len(mud_gdf)} HUD MUD records from {parquet_path}"
-    return mud_gdf, status.get("warning") or f"HUD MUD dataset unavailable ({parquet_path})"
-
-
-def format_traffic_display(selected_site, traffic_status):
-    """Format AADT and truck mix display strings for the site dossier."""
-    is_fallback = traffic_status.get("is_fallback", traffic_status.get("mode") != "empirical")
-    aadt_val = selected_site.get("aadt_index") if selected_site else None
-    trk_val = selected_site.get("trk_pct") if selected_site else None
-
-    if is_fallback or aadt_val is None or pd.isna(aadt_val):
-        aadt_text = "N/A (Traffic geometry unavailable)"
-    else:
-        aadt_text = f"{int(aadt_val):,} vehicles/day"
-
-    if is_fallback or trk_val is None or pd.isna(trk_val):
-        trk_text = "N/A (Traffic geometry unavailable)"
-    else:
-        trk_text = f"{float(trk_val):.1f}%"
-
-    return aadt_text, trk_text
-
 
 def _get_secret(key: str, default: str | None = None) -> str | None:
     """Safely read Streamlit secrets or environment variables without failing when secrets.toml is absent."""
     try:
         if key in st.secrets:
-            return st.secrets[key]
-    except Exception:  # noqa: BLE001
-        logger.debug("Streamlit secrets unavailable for %s; falling back to environment", key)
-    return os.environ.get(key, default)
             val = st.secrets[key]
             if val is not None and str(val).strip():
                 return str(val).strip()
@@ -164,57 +102,12 @@ def _format_provenance_badge(status: dict) -> str:
     return f"🔴 **{label}** (unavailable)"
 
 
-def _load_hud_muds(parquet_path="dlc_hud_muds.parquet", csv_path="dlc_hud_muds.csv"):
-    """Load HUD multi-unit dwellings from Parquet (via LAT/LON) with CSV fallback."""
+def _load_hud_muds(parquet_path="dlc_hud_muds.parquet"):
+    """Load HUD multi-unit dwellings from Parquet (via LAT/LON)."""
     mud_gdf, status = load_hud_muds(parquet_path)
     if not mud_gdf.empty:
         return mud_gdf, status.get("detail", f"Loaded {len(mud_gdf)} HUD MUD records from {parquet_path}")
-    try:
-        mud_df = pd.read_csv(csv_path)
-        mud_df = mud_df.copy()
-        mud_df["LAT"] = pd.to_numeric(mud_df["LAT"], errors="coerce")
-        mud_df["LON"] = pd.to_numeric(mud_df["LON"], errors="coerce")
-        mud_df = mud_df.dropna(subset=["LAT", "LON"])
-        if mud_df.empty:
-            return gpd.GeoDataFrame(), f"No valid LAT/LON coordinates in {csv_path}"
-        mud_gdf = gpd.GeoDataFrame(
-            mud_df,
-            geometry=gpd.points_from_xy(mud_df["LON"], mud_df["LAT"]),
-            crs="EPSG:4326",
-        )
-        return mud_gdf, f"Loaded {len(mud_gdf)} HUD MUD records from {csv_path}"
-    except Exception:
-        return gpd.GeoDataFrame(), status.get("detail", "HUD MUD dataset unavailable")
-
-
-# ---------------------------------------------------------
-# Live Data Fetch & Empirical Processing Pipeline
-# ---------------------------------------------------------
-def _get_nrel_api_key():
-    """Return configured NREL API key from st.secrets or environment, or None."""
-    val = _get_secret("NREL_API_KEY")
-    if val is not None:
-        cleaned = str(val).strip()
-        if cleaned:
-            return cleaned
-def _load_traffic(parquet_path="dlc_traffic.parquet", csv_path="dlc_traffic.csv"):
-    """Load PennDOT traffic GeoParquet when geometry is present, else return empty GeoDataFrame."""
-    traffic_gdf, status = load_traffic(parquet_path)
-    if not traffic_gdf.empty:
-        return traffic_gdf, status.get("detail", f"Loaded {len(traffic_gdf)} PennDOT roadway segments")
-    try:
-        traffic_df = pd.read_csv(csv_path)
-        if "geometry" in traffic_df.columns:
-            traffic_gdf = gpd.GeoDataFrame(
-                traffic_df,
-                geometry=traffic_df["geometry"].apply(wkt.loads),
-                crs="EPSG:4326",
-            )
-            if not traffic_gdf.empty:
-                return traffic_gdf, f"Loaded {len(traffic_gdf)} PennDOT roadway segments from {csv_path}"
-    except Exception:
-        pass
-    return gpd.GeoDataFrame(), status.get("detail", f"Traffic geometry unavailable in {parquet_path}")
+    return gpd.GeoDataFrame(), status.get("detail", "HUD MUD dataset unavailable")
 
 
 def format_traffic_display(selected_site, traffic_status):
@@ -483,8 +376,6 @@ def load_data():
         if county_boundaries.crs is None:
             county_boundaries = county_boundaries.set_crs("EPSG:4326")
     except Exception:
-        logger.exception("Failed to load county boundaries dataset")
-        provenance["fatal_error"] = "Unable to load county boundary data. Please try again later."
         logger.error("Failed to load county boundaries dataset", exc_info=True)
         msg = "Unable to load county boundary data. Click Retry Data Load to try again."
         provenance["fatal_error"] = msg
@@ -496,8 +387,6 @@ def load_data():
         if gas_stations_gdf.crs is None:
             gas_stations_gdf = gas_stations_gdf.set_crs("EPSG:4326")
     except Exception:
-        logger.exception("Failed to load gas stations dataset")
-        provenance["fatal_error"] = "Unable to load candidate site data. Please try again later."
         logger.error("Failed to load gas stations dataset", exc_info=True)
         msg = "Unable to load candidate site data. Click Retry Data Load to try again."
         provenance["fatal_error"] = msg
@@ -520,112 +409,11 @@ def load_data():
         nlr_params=nlr_params,
         nlr_headers={"X-Api-Key": api_key} if api_key else None,
     )
-    provenance["chargers"] = _enrich_dataset_status(chargers_status)
+    provenance["chargers"] = chargers_status
     if chargers_status.get("warning"):
         provenance["warnings"].append(chargers_status["warning"])
 
     # 2. Query Supabase PostGIS for Real Transmission Lines
-    trans_df = pd.DataFrame()
-    transmission_gdf = gpd.GeoDataFrame(columns=['voltage', 'geometry'], crs="EPSG:4326")
-    db_url = _get_secret("DATABASE_URL")
-    if not db_url:
-        logger.warning("Supabase transmission query failed: database URL not configured")
-        provenance["transmission"] = {
-            "mode": "fallback",
-            "label": "Fallback Constant",
-            "source_name": "Supabase PostGIS Transmission Lines",
-            "refreshed_at": None,
-            "row_count": 0,
-            "warning": "Transmission line data is temporarily unavailable. Using default transmission distance estimates.",
-        }
-        provenance["warnings"].append(provenance["transmission"]["warning"])
-    else:
-        try:
-            conn = psycopg2.connect(db_url, connect_timeout=5)
-            trans_query = """
-            SELECT COALESCE("VOLTAGE", 0) AS voltage, 
-                   ST_AsGeoJSON(ST_Intersection(geometry, ST_MakeEnvelope(-81.0, 39.8, -79.0, 41.5, 4326))) AS geojson
-            FROM transmission_lines
-            WHERE ST_Intersects(geometry, ST_MakeEnvelope(-81.0, 39.8, -79.0, 41.5, 4326));
-            """
-            cur = conn.cursor()
-            cur.execute(trans_query)
-            rows = cur.fetchall()
-            cur.close()
-            conn.close()
-
-            paths = []
-            trans_geoms = []
-            voltages = []
-            for row in rows:
-                v = row[0]
-                geojson_str = row[1]
-                if geojson_str:
-                    geom_dict = json.loads(geojson_str)
-                    coords = geom_dict.get("coordinates", [])
-                    shp = shape(geom_dict)
-                    if not shp.is_empty:
-                        trans_geoms.append(shp)
-                        voltages.append(v)
-                        if geom_dict.get("type") == "LineString":
-                            clean_coords = [[pt[0], pt[1]] for pt in coords if len(pt) >= 2 and -81.0 <= pt[0] <= -79.0 and 39.8 <= pt[1] <= 41.5]
-                            if len(clean_coords) >= 2:
-                                paths.append({"path": clean_coords, "voltage": v})
-                        elif geom_dict.get("type") == "MultiLineString":
-                            for line_coords in coords:
-                                clean_line_coords = [[pt[0], pt[1]] for pt in line_coords if len(pt) >= 2 and -81.0 <= pt[0] <= -79.0 and 39.8 <= pt[1] <= 41.5]
-                                if len(clean_line_coords) >= 2:
-                                    paths.append({"path": clean_line_coords, "voltage": v})
-            trans_df = pd.DataFrame(paths)
-            if not trans_df.empty:
-                def get_voltage_color(val):
-                    if val >= 500: return [255, 107, 158, 240]
-                    elif val >= 230: return [245, 166, 35, 235]
-                    else: return [86, 180, 233, 230]
-
-                def get_voltage_width(val):
-                    if val >= 500: return 7.0
-                    elif val >= 230: return 4.5
-                    else: return 2.5
-
-                trans_df["color"] = trans_df["voltage"].apply(get_voltage_color)
-                trans_df["width"] = trans_df["voltage"].apply(get_voltage_width)
-
-            if trans_geoms:
-                transmission_gdf = gpd.GeoDataFrame({'voltage': voltages}, geometry=trans_geoms, crs="EPSG:4326")
-                provenance["transmission"] = {
-                    "mode": "live",
-                    "label": "PostGIS Live",
-                    "source_name": "Supabase PostGIS Transmission Lines",
-                    "refreshed_at": None,
-                    "row_count": len(transmission_gdf),
-                    "warning": None,
-                }
-            else:
-                provenance["transmission"] = {
-                    "mode": "fallback",
-                    "label": "Fallback Constant",
-                    "source_name": "Supabase PostGIS Transmission Lines",
-                    "refreshed_at": None,
-                    "row_count": 0,
-                    "warning": "Supabase PostGIS returned zero transmission lines; using fallback 1.5-mile gap.",
-                }
-                provenance["warnings"].append(provenance["transmission"]["warning"])
-        except Exception:
-            logger.warning("Supabase transmission query failed", exc_info=True)
-            provenance["transmission"] = {
-                "mode": "fallback",
-                "label": "Fallback Constant",
-                "source_name": "Supabase PostGIS Transmission Lines",
-                "refreshed_at": None,
-                "row_count": 0,
-                "warning": "Transmission line data is temporarily unavailable. Using default transmission distance estimates.",
-            }
-            provenance["warnings"].append(provenance["transmission"]["warning"])
-
-    # 3. Load PennDOT Traffic & HUD MUD Datasets with Explicit Provenance Flags
-    provenance["transmission"] = _enrich_dataset_status(provenance["transmission"])
-
     trans_envelope = _load_transmission_envelope()
     transmission_gdf, trans_df = trans_envelope.data
     trans_status = trans_envelope.to_status_dict()
@@ -635,12 +423,12 @@ def load_data():
 
     # 3. Load PennDOT Traffic & HUD MUD Datasets with Explicit Status Envelopes
     traffic_gdf, traffic_status = load_traffic("dlc_traffic.parquet", manifest=manifest)
-    provenance["traffic"] = _enrich_dataset_status(traffic_status)
+    provenance["traffic"] = traffic_status
     if traffic_status.get("warning"):
         provenance["warnings"].append(traffic_status["warning"])
 
     mud_gdf, mud_status = load_hud_muds("dlc_hud_muds.parquet", manifest=manifest)
-    provenance["hud_muds"] = _enrich_dataset_status(mud_status)
+    provenance["hud_muds"] = mud_status
     if mud_status.get("warning"):
         provenance["warnings"].append(mud_status["warning"])
 

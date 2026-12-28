@@ -65,27 +65,20 @@ j40_filter = st.sidebar.checkbox(
 )
 
 with st.sidebar.expander("Methodology & Critical Context", expanded=True):
-    render_heading("The Visual Metaphor: Pillars vs. Glowing Pads", level=3, visual_level="compact")
+    render_heading("Map Features: Candidate Gas Stations & Active DCFC Hubs", level=3, visual_level="compact")
     render_semantic_list([
-        "**Neon Green Glowing Pads:** These represent active DC Fast-Charging hubs (grid deficit = 0; network anchors).",
-        "**Extruded 3D Pillars:** Candidate gas station brownfield conversions possessing paved lanes, high canopies, and retail amenities.",
+        "**Active DC Fast-Charging (DCFC) Hubs:** Existing operational charging anchors with a grid deficit of zero (shown as flat core markers with stroked coverage rings in the map legend).",
+        "**Candidate Gas Station Conversion Sites:** Existing fuel stations evaluated for brownfield EV conversion, possessing paved lanes, canopies, and retail amenities (shown as height-scaled columns reflecting distance deficit or transmission stress).",
     ])
-with st.sidebar.expander("Methodology & Critical Context", expanded=True):
-    st.markdown("""
-    **Map Features: Candidate Gas Stations & Active DCFC Hubs**
-    *   **Active DC Fast-Charging (DCFC) Hubs:** Existing operational charging anchors with a grid deficit of zero (shown as flat core markers with stroked coverage rings in the map legend).
-    *   **Candidate Gas Station Conversion Sites:** Existing fuel stations evaluated for brownfield EV conversion, possessing paved lanes, canopies, and retail amenities (shown as height-scaled columns reflecting distance deficit or transmission stress).
 
     render_heading("Why a 2.0 Mile Threshold?", level=3, visual_level="compact")
     render_semantic_list([
         "In urban topologies like Allegheny County, a 2-mile spatial gap is a structural barrier. For the 30%+ of residents in multi-unit dwellings (MUDs) who cannot charge at home, driving over 2 miles is infeasible.",
     ])
 
-    **Grid Thermal Limits & Make-Ready Upgrades**
-    *   A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. Sites classified as **Critical Transmission Constraint** require utility Make-Ready upgrades.
     render_heading("Grid Thermal Limits & Make-Ready Upgrades", level=3, visual_level="compact")
     render_semantic_list([
-        "A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. **Magenta** sites require utility Make-Ready upgrades.",
+        "A 4-port 150kW DCFC station demands 600kW of instantaneous power. Feeding this through older commercial infrastructure causes thermal overload. Sites classified as **Critical Transmission Constraint** require utility Make-Ready upgrades.",
     ])
 
     render_heading("Justice40 & Equity", level=3, visual_level="compact")
@@ -646,7 +639,7 @@ site_legend_html = "".join(
 )
 
 st.markdown(f"""
-<div role="region" aria-label="Map Legend" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px 16px;margin-bottom:10px;color:#f0f6fc;font-size:13px;">
+<div role="region" aria-label="Map Legend" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px 16px;margin-bottom:10px;color:#f0f6fc;font-size:0.8125rem;">
   <div style="font-weight:700;margin-bottom:8px;letter-spacing:0.4px;">Map Legend — Encodings by Color, Line Width &amp; Marker Type</div>
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;">
     <div>
@@ -962,15 +955,4 @@ if selected_site:
 
 else:
     roi_live_region.clear()
-    st.info("👆 Click any 3D pillar (candidate gas station) or green pad (active EV charger) on the map to load its empirical due diligence dossier here.")
-            st.markdown(f"{decorative_icon('🏛️')} **Section 30C Tax Credit:** `- ${int(tax_credit):,}`", unsafe_allow_html=True)
-            st.markdown(f"{decorative_icon('💰')} **Net Project CAPEX:** **`${int(net_capex):,}`**", unsafe_allow_html=True)
-        else:
-            st.markdown(f"{decorative_icon('✅')} **Grid Capacity:** Verified active load profile.", unsafe_allow_html=True)
-            st.markdown(f"{decorative_icon('✅')} **Site Permitting:** Complete and Operational.", unsafe_allow_html=True)
-
-else:
     st.info("Select any candidate gas station site or active DCFC hub on the map above, or choose a site using the keyboard-accessible **Site Selector**, to load its empirical due diligence dossier here.")
-    st.info("Click any 3D pillar (candidate gas station) or green pad (active EV charger) on the map, or choose a site from the keyboard selector above, to load its empirical due diligence dossier here.")
-    st.info("👆 Click any 3D pillar (candidate gas station) or green pad (active EV charger) on the map, or choose a site using the keyboard-accessible **Site Selector** above, to load its empirical due diligence dossier here.")
-    st.info("Click any 3D pillar (candidate gas station) or green pad (active EV charger) on the map, or choose a site using the keyboard-accessible **Site Selector** above, to load its empirical due diligence dossier here.")

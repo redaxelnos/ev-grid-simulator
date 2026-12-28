@@ -18,6 +18,7 @@ from ev_grid_shared import (
     inject_accessible_theme,
     parse_map_selection,
 )
+from shapely import wkt
 from shapely.geometry import shape
 
 from a11y_controls import (
@@ -44,6 +45,7 @@ from data_loader import (
     load_manifest,
     load_traffic,
 )
+from grid_domain import build_map_legend_html
 from shortlist_utils import (
     DEFAULT_WEIGHTS,
     SHORTLIST_DISPLAY_COLUMNS,
@@ -77,6 +79,14 @@ NREL_ALL_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
 NREL_NEAREST_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1/nearest.json"
 NREL_ALL_URL = "https://developer.nlr.gov/api/alt-fuel-stations/v1.json"
 
+DEFAULT_FALLBACK_AADT = 5500.0
+DEFAULT_FALLBACK_TRK_PCT = 6.0
+DEFAULT_FALLBACK_MUD_DIST_MILES = 2.0
+DEFAULT_FALLBACK_CHARGER_DIST_MILES = 5.0
+MIN_UTILIZATION_PCT = 5.0
+MAX_UTILIZATION_PCT = 35.0
+HOURS_PER_YEAR = 8760.0
+DEFAULT_LOCAL_UTILITY_RATE_KWH = 0.15
 DEFAULT_FALLBACK_AADT = 5500
 DEFAULT_FALLBACK_TRK_PCT = 6.0
 DEFAULT_FALLBACK_MUD_DIST_MILES = 2.0
@@ -111,6 +121,7 @@ def estimate_local_utilization(
     dist_miles=DEFAULT_FALLBACK_CHARGER_DIST_MILES,
 ) -> float:
     """Deterministic heuristic estimator mapping local PennDOT traffic, HUD MUD density,
+    """Deterministic heuristic estimator mapping local traffic, HUD MUD density, and charger gap to 5%-35% utilization."""
     """
     Deterministic heuristic estimator mapping local PennDOT traffic, HUD Multi-Unit Dwelling density,
     and charger gap signals to a bounded baseline port utilization percentage (5%-35%).
@@ -147,6 +158,7 @@ def calculate_payback_metrics(
     """Calculate annual energy dispensed, revenue, utility + O&M expenses,
     annual net operating income (NOI), simple payback years, and 5-year cumulative ROI.
     """
+    """Calculate annual energy dispensed, revenue, utility + O&M expenses, NOI, payback years, and 5-year ROI."""
     ports_val = max(0, int(ports))
     power_val = max(0.0, _safe_float(power_kw, 0.0))
     net_capex_val = max(0.0, _safe_float(net_capex, 0.0))
@@ -188,6 +200,28 @@ def calculate_payback_metrics(
     }
 
 
+def _enrich_status(status: dict) -> dict:
+    """Ensure provenance status dicts expose both canonical and legacy loader fields."""
+    enriched = dict(status)
+    mode = enriched.get("mode", "unavailable")
+    if "source" not in enriched:
+        if mode == "live":
+            enriched["source"] = "live"
+        elif mode == "empirical":
+            enriched["source"] = "bundled"
+        elif mode == "offline_fallback":
+            enriched["source"] = "bundled_fallback"
+        else:
+            enriched["source"] = "missing"
+    if "is_fallback" not in enriched:
+        enriched["is_fallback"] = mode not in ("live", "empirical")
+    if "count" not in enriched:
+        enriched["count"] = int(enriched.get("row_count", 0))
+    if "detail" not in enriched:
+        enriched["detail"] = enriched.get("warning") or enriched.get("label", "")
+    return enriched
+
+
 def _get_secret(key: str, default: str | None = None) -> str | None:
     """Safely read Streamlit secrets or environment variables when secrets.toml is absent."""
     try:
@@ -199,6 +233,8 @@ def _get_secret(key: str, default: str | None = None) -> str | None:
             val = st.secrets[key]
             if val is not None and str(val).strip():
                 return str(val).strip()
+    except (FileNotFoundError, KeyError, RuntimeError, AttributeError):
+        logger.debug("Streamlit secret lookup for %s unavailable; falling back to env", key)
     except (KeyError, RuntimeError, AttributeError, FileNotFoundError) as exc:
         logger.debug("Streamlit secret lookup skipped for %s: %s", key, exc)
     env_val = os.environ.get(key)
@@ -258,6 +294,33 @@ def _load_hud_muds(parquet_path="dlc_hud_muds.parquet"):
             "detail", f"Loaded {len(mud_gdf)} HUD MUD records from {parquet_path}"
         )
     return gpd.GeoDataFrame(), status.get("detail", "HUD MUD dataset unavailable")
+
+
+def _load_traffic(parquet_path="dlc_traffic.parquet", csv_path="dlc_traffic.csv"):
+    """Load PennDOT traffic GeoParquet when geometry is present, else return empty GeoDataFrame."""
+    traffic_gdf, status = load_traffic(parquet_path)
+    if not traffic_gdf.empty:
+        return traffic_gdf, status.get(
+            "detail", f"Loaded {len(traffic_gdf)} PennDOT roadway segments"
+        )
+    try:
+        traffic_df = pd.read_csv(csv_path)
+        if "geometry" in traffic_df.columns:
+            traffic_gdf = gpd.GeoDataFrame(
+                traffic_df,
+                geometry=traffic_df["geometry"].apply(wkt.loads),
+                crs="EPSG:4326",
+            )
+            if not traffic_gdf.empty:
+                return (
+                    traffic_gdf,
+                    f"Loaded {len(traffic_gdf)} PennDOT roadway segments from {csv_path}",
+                )
+    except (OSError, ValueError, KeyError, RuntimeError):
+        logger.debug("CSV traffic fallback unavailable for %s", csv_path)
+    return gpd.GeoDataFrame(), status.get(
+        "detail", f"Traffic geometry unavailable in {parquet_path}"
+    )
 
 
 def format_traffic_display(selected_site, traffic_status):
@@ -375,6 +438,7 @@ def _default_unavailable_status(source_name: str) -> dict:
 
 def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.DataFrame]]:
     """Query spatial database for transmission lines and wrap result in a typed DataEnvelope."""
+    """Query the transmission line database and wrap result in a typed DataEnvelope."""
     """Query the transmission database for transmission lines and wrap result in a typed DataEnvelope."""
     empty_gdf = gpd.GeoDataFrame(columns=["voltage", "geometry"], crs="EPSG:4326")
     empty_df = pd.DataFrame()
@@ -392,6 +456,7 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
             source="missing",
             mode="unavailable",
             label="Unavailable",
+            source_name="Transmission Line Database",
             source_name=TRANSMISSION_SOURCE_NAME,
             refreshed_at=None,
             row_count=0,
@@ -505,6 +570,7 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
                 source="live",
                 mode="live",
                 label="Transmission Live",
+                source_name="Transmission Line Database",
                 label="Live Transmission Grid",
                 source_name=TRANSMISSION_SOURCE_NAME,
                 refreshed_at=None,
@@ -513,6 +579,10 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
             )
 
         empty_msg = "Transmission database returned zero lines; transmission stress metrics are Unavailable."
+        empty_msg = (
+            "Transmission database returned zero transmission lines; "
+            "transmission stress metrics are Unavailable."
+        )
         empty_msg = "Transmission grid database returned zero transmission lines; transmission stress metrics are Unavailable."
         return DataEnvelope(
             status=DataStatus.UNAVAILABLE,
@@ -521,12 +591,14 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
             source="missing",
             mode="unavailable",
             label="Unavailable",
+            source_name="Transmission Line Database",
             source_name=TRANSMISSION_SOURCE_NAME,
             refreshed_at=None,
             row_count=0,
             warning=empty_msg,
         )
     except (psycopg2.Error, OSError, RuntimeError, ValueError, TypeError):
+    except (psycopg2.Error, OSError, ValueError, TypeError):
         logger.warning("Supabase transmission query failed", exc_info=True)
         return DataEnvelope(
             status=DataStatus.UNAVAILABLE,
@@ -535,6 +607,7 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
             source="missing",
             mode="unavailable",
             label="Unavailable",
+            source_name="Transmission Line Database",
             source_name=TRANSMISSION_SOURCE_NAME,
             refreshed_at=None,
             row_count=0,
@@ -549,6 +622,7 @@ def load_data():
         "manifest": manifest,
         "warnings": [],
         "chargers": _default_unavailable_status("NREL AFDC DCFC Network"),
+        "transmission": _default_unavailable_status("Transmission Line Database"),
         "transmission": _default_unavailable_status(TRANSMISSION_SOURCE_NAME),
         "traffic": _default_unavailable_status("PennDOT Roadway Traffic Volumes"),
         "hud_muds": _default_unavailable_status("HUD Multi-Unit Dwelling Properties"),
@@ -604,6 +678,11 @@ def load_data():
         provenance["warnings"].append(chargers_status["warning"])
 
     # 2. Query Spatial Database for Real Transmission Lines
+    # 2. Query Transmission Line Database for Real Transmission Lines
+    trans_envelope = _load_transmission_envelope()
+    transmission_gdf, trans_df = trans_envelope.data
+    trans_status = trans_envelope.to_status_dict()
+    provenance["transmission"] = _enrich_status(trans_status)
     # 2. Query Transmission Database for Real Transmission Lines
     trans_envelope = _load_transmission_envelope()
     transmission_gdf, trans_df = trans_envelope.data
@@ -692,6 +771,7 @@ visual_mode = st.sidebar.radio(
 )
 
 st.sidebar.markdown("---")
+with st.sidebar.expander("Methodology & Critical Context", expanded=False):
 render_heading("Equity & Policy Filters", level=2, emoji="⚖️", sidebar=True)
 j40_filter = st.sidebar.checkbox(
     "Isolate Justice40 DAC Sites",
@@ -788,6 +868,7 @@ with st.sidebar.expander("Methodology & Critical Context", expanded=True):
             "In urban topologies like Allegheny County, a 2-mile spatial gap is a structural "
             "barrier. For the 30%+ of residents in Multi-Unit Dwelling (MUD) properties who cannot "
             "charge at home, driving over 2 miles is infeasible.",
+            "In urban topologies like Allegheny County, a 2-mile spatial gap is a structural barrier. For the 30%+ of residents in Multi-Unit Dwellings (MUDs) who cannot charge at home, driving over 2 miles is infeasible.",
             "In urban topologies like Allegheny County, a 2-mile spatial gap is a structural barrier. For the 30%+ of residents in multi-unit dwellings (MUDs) who cannot charge at home, driving over 2 miles is infeasible.",
         ]
     )
@@ -802,6 +883,21 @@ with st.sidebar.expander("Methodology & Critical Context", expanded=True):
         ]
     )
 
+    render_heading("Section 30C Tax Credit Scenario Modeling", level=3, visual_level="compact")
+    render_semantic_list(
+        [
+            "**Gross CAPEX by Default:** The CAPEX calculator applies `$0` in Section 30C tax credits by default so unverified incentives never distort site economics.",
+            "**Manual Scenario Opt-In:** Planners may explicitly enable the manual Section 30C scenario checkbox to test hypothetical credit impacts, and must verify parcel-level census-tract eligibility externally via official IRS/ANL mapping tools.",
+        ]
+    )
+
+    render_heading("Data Sources & Live Provenance", level=3, visual_level="compact")
+    render_semantic_list(
+        [
+            "**Roadway Traffic Volumes (PennDOT):** Joins Average Annual Daily Traffic volume and commercial truck share across Allegheny and Beaver counties; renders *Unavailable* if missing.",
+            "**Multi-Unit Dwelling Density (HUD):** Links apartment unit counts to evaluate multi-family charging demand; renders *Unavailable* if missing.",
+            "**NREL/NLR DCFC Network:** Queries live PA DCFC hubs with automatic fallback to the bundled offline snapshot when unreachable.",
+            "**Transmission Line Telemetry:** Calculates physical distances to high-voltage transmission lines; marks transmission stress incomplete when offline.",
     render_heading(
         "Justice40 & IRS Section 30C Tract Verification",
         level=3,
@@ -864,6 +960,7 @@ with st.sidebar.expander("Methodology & Critical Context", expanded=True):
 st.sidebar.markdown("---")
 render_heading("Spatial Parameters", level=2, emoji="📐", sidebar=True)
 show_arcs = st.sidebar.checkbox("Render Charger Deficit Arcs", value=True)
+show_arcs = st.sidebar.checkbox("Render Charger Distance Connections", value=True)
 show_arcs = st.sidebar.checkbox("Show Nearest-Charger Connection Arcs", value=True)
 camera_pitch = st.sidebar.slider("Camera Pitch", min_value=30, max_value=60, value=52, step=1)
 camera_bearing = st.sidebar.slider(
@@ -900,6 +997,12 @@ traffic_prov = provenance.get(
     "traffic", _default_unavailable_status("PennDOT Roadway Traffic Volumes")
 )
 hud_prov = provenance.get(
+    "hud_muds", _default_unavailable_status("HUD Multifamily Assisted Properties")
+)
+chargers_prov = provenance.get("chargers", _default_unavailable_status("NREL AFDC DCFC Network"))
+trans_prov = provenance.get(
+    "transmission", _default_unavailable_status("Transmission Line Database")
+)
     "hud_muds", _default_unavailable_status("HUD Multi-Unit Dwelling Properties")
 )
 chargers_prov = provenance.get("chargers", _default_unavailable_status("NREL AFDC DCFC Network"))
@@ -931,6 +1034,8 @@ if chargers_prov.get("source") == "bundled_fallback":
         f"({chargers_prov.get('row_count', 0)} stations)."
     )
 
+for warn_msg in provenance.get("warnings", []):
+    st.sidebar.warning(f"⚠️ {warn_msg}")
 if provenance.get("warnings"):
     for warn_msg in provenance.get("warnings", []):
         st.sidebar.warning(f"⚠️ {warn_msg}")
@@ -946,6 +1051,7 @@ unavailable_sources = [
         ("PennDOT Traffic", traffic_unavailable),
         ("HUD MUDs", hud_unavailable),
         ("NREL/DCFC Chargers", chargers_unavailable),
+        ("Transmission Lines", trans_unavailable),
         (TRANSMISSION_SOURCE_NAME, trans_unavailable),
     ]
     if is_unavail
@@ -957,10 +1063,7 @@ if unavailable_sources and not provenance.get("fatal_error"):
         "`Unavailable` or incomplete rather than substituted with placeholder constants."
     )
     st.sidebar.button(
-        "🔄 Retry Data Load",
-        on_click=_retry_data_load,
-        key="retry_sidebar_data_load",
-        use_container_width=True,
+        "🔄 Retry Data Load", on_click=_retry_data_load, key="retry_sidebar_data_load"
     )
 
 j40_emptied = False
@@ -993,6 +1096,7 @@ if is_composite_mode:
         st.markdown(
             "Extruding candidate sites based on **Provable Transmission Stress Index** "
             "derived from verified high-voltage transmission line distances."
+            "derived from real transmission line distances."
             "derived from high-voltage transmission line distances."
         )
     if not candidate_df.empty:
@@ -1139,6 +1243,24 @@ col2.metric(
     delta="Unavailable" if metric_val is None else None,
     delta_color="off" if metric_val is None else "inverse",
 )
+with col2:
+    if metric_val is None:
+        st.metric(
+            metric_label,
+            "Unavailable",
+            delta="Incomplete (source unavailable)",
+            delta_color="off",
+        )
+    elif metric_val > 0:
+        with st.container(key="critical_kpi_alert"):
+            st.metric(
+                metric_label,
+                f"{metric_val:,}",
+                delta="Action required",
+                delta_color="inverse",
+            )
+    else:
+        st.metric(metric_label, f"{metric_val:,}", delta="Clear", delta_color="off")
 col3.metric("Justice40 DAC Sites (CEJST)", f"{j40_eligible_count:,}")
 col4.metric("IRS 30C Eligible Sites", f"{irs_30c_eligible_count:,}")
 
@@ -1164,6 +1286,7 @@ st.caption(
     f"HUD Multi-Unit Dwellings: **{hud_prov.get('label')}** | "
 if traffic_unavailable or avg_aadt_val is None:
     col5.metric(
+        "Avg PennDOT Average Annual Daily Traffic",
         "Avg PennDOT Average Annual Daily Traffic (AADT)",
         "Unavailable",
         delta="Traffic data unavailable",
@@ -1200,6 +1323,11 @@ else:
     kpi_live_region.announce(
         f"KPI summary updated ({visual_mode}{j40_note}): "
         f"{len(candidate_df):,} candidate sites, {metric_announce} {metric_label.lower()}, "
+    aadt_summary = f"{avg_aadt_val:,}" if avg_aadt_val is not None else "Unavailable"
+    metric_summary = f"{metric_val:,}" if metric_val is not None else "Unavailable"
+    kpi_live_region.announce(
+        f"KPI summary updated ({visual_mode}): "
+        f"{len(candidate_df):,} candidate sites, {metric_summary} {metric_label.lower()}, "
         f"{j40_eligible_count:,} Justice40 DAC, {irs_30c_eligible_count:,} IRS 30C eligible, "
         f"average daily traffic {aadt_announce}."
     )
@@ -1330,6 +1458,44 @@ view_state = pdk.ViewState(
 tooltip = {
     "html": (
         "<b>{site_title}</b><br/>"
+        'Census Tract GEOID: <code style="font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;">{tract_geoid}</code><br/>'
+        "Justice40 DAC: <b>{j40_status}</b><br/>"
+        "IRS Section 30C: <b>{section_30c_status}</b><br/>"
+        "Basis: {qualification_basis}<br/>"
+        "Vintage: {dataset_vintage}<br/>"
+        "<i>Click or use the Site Selector below to load Empirical Site Dossier</i>"
+    ),
+    "style": get_pydeck_tooltip_style(),
+}
+
+r = pdk.Deck(
+    map_style="dark",
+    layers=layers,
+    initial_view_state=view_state,
+    tooltip=tooltip,
+
+map_lat, map_lon, map_zoom = render_map_navigation_controls(
+    key_prefix="ev_grid_map_view",
+    default_lat=default_lat,
+    default_lon=default_lon,
+    default_zoom=default_zoom,
+    min_zoom=4.0,
+    max_zoom=16.0,
+    zoom_step=1.0,
+    label="3D Telemetry Map Navigation (Keyboard & Single-Pointer)",
+)
+
+view_state = pdk.ViewState(
+    latitude=map_lat,
+    longitude=map_lon,
+    zoom=map_zoom,
+    pitch=camera_pitch,
+    bearing=camera_bearing,
+)
+
+tooltip = {
+    "html": (
+        "<b>{site_title}</b><br/>"
         "Census Tract GEOID: <code>{tract_geoid}</code><br/>"
         "Justice40 DAC: <b>{j40_status}</b><br/>"
         "IRS Section 30C: <b>{section_30c_status}</b><br/>"
@@ -1404,7 +1570,9 @@ site_legend_html = "".join(
     for hex_c, label in site_legend_items
 )
 
+# Explicit On-Screen Map Legend (Color + Width / Height / Marker Type)
 st.markdown(
+    build_map_legend_html(is_stress_mode=is_composite_mode, show_arcs=show_arcs),
     f"""
 <div role="region" aria-label="Map Legend" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px 16px;margin-bottom:10px;color:#f0f6fc;font-size:0.8125rem;">
   <div style="font-weight:700;margin-bottom:8px;letter-spacing:0.4px;">Map Legend -- Encodings by Color, Line Width &amp; Marker Type</div>
@@ -1541,6 +1709,7 @@ if not candidate_df.empty:
             )
         else:
             top_highlight = "Transmission stress metrics are currently unavailable."
+            top_highlight = "Transmission stress scores are unavailable because transmission line data is offline."
             top_highlight = (
                 "Transmission stress scores are unavailable because transmission data is offline."
             )
@@ -1571,6 +1740,13 @@ map_summary_text = (
     f"average PennDOT daily traffic: {aadt_summary_str}), "
     f"{len(chargers_df):,} active DC fast-charging hubs, and "
     f"{len(trans_df):,} transmission line segments. {top_highlight}"
+    f"Mode: {visual_mode}. "
+    f"Charger distance connections: {'Shown' if show_arcs else 'Hidden'}. "
+    f"Displaying {len(candidate_df):,} candidate conversion sites ({metric_label}: {metric_summary_text}; "
+    f"Justice40 DAC: {j40_eligible_count:,}; IRS 30C eligible: {irs_30c_eligible_count:,}; "
+    f"average PennDOT Average Annual Daily Traffic: {aadt_summary_text}), "
+    f"{len(chargers_df):,} active DC fast-charging hubs, and {len(trans_df):,} transmission line segments. "
+    f"{top_highlight}"
 )
 render_viz_summary(
     "3D EV Grid Telemetry Map Summary",
@@ -1680,6 +1856,7 @@ if not ranked_candidate_df.empty:
         site_catalog[sid] = ("candidate", rec)
         site_labels[sid] = (
             f"[Candidate] {rec.get('site_title', 'Candidate Site')} -- "
+            f"[Candidate] {rec.get('site_title', 'Candidate Site')} — "
             f"[Candidate] #{int(rec.get('rank', idx + 1))} ({rec.get('suitability_score', 0.0)}/100) "
             f"{rec.get('site_title', 'Candidate Site')} — "
             f"{rec.get('status', 'Candidate')} ({lat_val:.4f}, {lon_val:.4f})"
@@ -1974,12 +2151,25 @@ if selected_site:
     with col_c:
         render_heading("Section 30C Tax Credit & ROI Calculator", level=4, emoji="⚙️")
         if site_type == "candidate":
+            site_widget_key = effective_site_id or str(selected_site.get("site_title", "site"))
             ports = st.number_input("Active Ports", min_value=2, max_value=20, value=4, step=2)
             power = st.selectbox("Power per Port", ["150kW", "350kW"])
+            assume_30c_scenario = st.checkbox(
+                "Assume Section 30C Eligible Tract (Manual Scenario — Verify Externally)",
+                value=False,
+                help=(
+                    "Defaults to off ($0 credit). Enable only to model a hypothetical Section 30C "
+                    "credit scenario after verifying tract eligibility externally via official "
+                    "IRS/ANL mapping tools."
+                ),
+            )
             pwa_met = st.checkbox(
                 "Prevailing Wage & Apprenticeship (PWA) Met?",
                 value=True,
-                help="Unlocks 30% tax credit rate vs 6% base rate.",
+                help=(
+                    "Unlocks 30% scenario credit rate vs 6% base rate when the manual "
+                    "Section 30C scenario toggle is enabled."
+                ),
             )
 
             raw_stress = selected_site.get("real_grid_stress")
@@ -2008,15 +2198,13 @@ if selected_site:
             else:
                 mr_mult_label = f"{capex.make_ready_multiplier:.2f}x"
 
-            # Section 30C Planning Estimate (strictly gated on verified is_30c_eligible)
-            tract_verified = bool(selected_site.get("tract_verified", False))
-            is_30c_eligible = bool(selected_site.get("is_30c_eligible", False))
+            # Section 30C Manual Scenario Estimate (defaults to $0 until explicitly enabled)
             tax_credit = calculate_section_30c_credit(
                 gross_capex=gross_capex,
                 ports=int(ports),
                 pwa_met=bool(pwa_met),
-                is_30c_eligible=is_30c_eligible,
-                tract_verified=tract_verified,
+                is_30c_eligible=bool(assume_30c_scenario),
+                tract_verified=bool(assume_30c_scenario),
             )
 
             net_capex = gross_capex - tax_credit
@@ -2033,21 +2221,146 @@ if selected_site:
                 f"{decorative_icon('💰')} **Net Project CAPEX (Est.):** **`${int(net_capex):,}`**",
                 unsafe_allow_html=True,
             )
+            if assume_30c_scenario:
+                st.markdown(
+                    f"{decorative_icon('🏛️')} **Section 30C Credit (Unverified Scenario Estimate):** `- ${int(tax_credit):,}`",
+                    unsafe_allow_html=True,
+                )
+                st.markdown(
+                    f"{decorative_icon('💰')} **Net Project CAPEX (Unverified Scenario Estimate):** **`${int(net_capex):,}`**",
+                    unsafe_allow_html=True,
+                )
+                st.warning(
+                    "Unverified Scenario Estimate: Credit is modeled from your manual toggle. "
+                    "Verify parcel census-tract eligibility externally via official IRS/ANL 30C mapping portals."
+                )
+            else:
+                st.markdown(
+                    f"{decorative_icon('🏛️')} **Section 30C Credit (Manual Scenario Off):** `- $0`",
+                    unsafe_allow_html=True,
+                )
+                st.markdown(
+                    f"{decorative_icon('💰')} **Net Project CAPEX:** **`${int(net_capex):,}`**",
+                    unsafe_allow_html=True,
+                )
+                st.info(
+                    "Section 30C credit defaults to $0. Verify census-tract eligibility externally "
+                    "before enabling the manual scenario toggle."
+                )
             if not stress_verified:
                 st.warning(
                     "Transmission stress multiplier is unverified (set to 1.0x baseline) "
                     "because transmission line telemetry is unavailable."
                 )
-            if not tract_verified:
-                st.warning(
-                    "Section 30C credit forced to $0 because census-tract eligibility is unverified."
-                )
-            elif not is_30c_eligible:
-                st.info("Site tract is not IRS Section 30C eligible (planning credit = $0).")
             st.caption(
-                "Planning estimate based on published IRS census-tract guidance "
-                f"({selected_site.get('dataset_vintage', DEFAULT_VINTAGE)}). "
-                "Not formal tax or legal advice."
+                "Manual scenario calculator only — does not determine statutory IRS Section 30C eligibility "
+                "or constitute formal tax or legal advice."
+            )
+
+            # Inline Utilization & 5-Year Payback Estimator
+            st.markdown("---")
+            st.markdown("**📈 Utilization & 5-Year Payback Estimator** *(Editable Heuristic)*")
+
+            default_util = estimate_local_utilization(
+                aadt_index=selected_site.get("aadt_index", DEFAULT_FALLBACK_AADT),
+                trk_pct=selected_site.get("trk_pct", DEFAULT_FALLBACK_TRK_PCT),
+                nearest_mud_units=selected_site.get("nearest_mud_units", 0),
+                mud_dist_miles=selected_site.get("mud_dist_miles", DEFAULT_FALLBACK_MUD_DIST_MILES),
+                dist_miles=selected_site.get("dist_miles", DEFAULT_FALLBACK_CHARGER_DIST_MILES),
+            )
+
+            util_pct = st.number_input(
+                "Port Utilization (% — Editable Heuristic Estimate)",
+                min_value=1.0,
+                max_value=100.0,
+                value=float(default_util),
+                step=0.5,
+                key=f"ev_util_pct_{site_widget_key}",
+                help=(
+                    f"Pre-filled heuristic baseline ({default_util:.1f}%) derived from PennDOT traffic, "
+                    "truck mix, HUD Multi-Unit Dwelling density, and nearest-charger gap. Adjust to test scenarios."
+                ),
+            )
+            in_col1, in_col2 = st.columns(2)
+            with in_col1:
+                retail_price = st.number_input(
+                    "Retail Price ($/kWh)",
+                    min_value=0.05,
+                    max_value=2.00,
+                    value=float(DEFAULT_RETAIL_PRICE_KWH),
+                    step=0.01,
+                    format="%.2f",
+                    key=f"ev_retail_price_{site_widget_key}",
+                )
+            with in_col2:
+                utility_cost = st.number_input(
+                    "Utility Cost ($/kWh)",
+                    min_value=0.01,
+                    max_value=1.50,
+                    value=float(DEFAULT_LOCAL_UTILITY_RATE_KWH),
+                    step=0.01,
+                    format="%.2f",
+                    key=f"ev_utility_cost_{site_widget_key}",
+                    help="Blended commercial energy rate (default $0.15/kWh for DLC/PJM).",
+                )
+            monthly_om = st.number_input(
+                "Monthly O&M per Port ($/mo)",
+                min_value=0.0,
+                max_value=5000.0,
+                value=float(DEFAULT_MONTHLY_OM_PER_PORT),
+                step=25.0,
+                key=f"ev_monthly_om_{site_widget_key}",
+            )
+
+            payback = calculate_payback_metrics(
+                ports=int(ports),
+                power_kw=float(kw_val),
+                net_capex=float(net_capex),
+                utilization_pct=float(util_pct),
+                retail_price_kwh=float(retail_price),
+                utility_cost_kwh=float(utility_cost),
+                monthly_om_per_port=float(monthly_om),
+            )
+
+            payback_str = (
+                f"{payback['simple_payback_years']:.2f} yrs"
+                if payback["is_viable"] and payback["simple_payback_years"] is not None
+                else "Not viable"
+            )
+            roi_5yr_str = (
+                f"{payback['five_year_roi_pct']:+.1f}%"
+                if payback["five_year_roi_pct"] is not None
+                else "N/A"
+            )
+
+            st.markdown(f"**Annual Energy Dispensed:** `{round(payback['annual_kwh']):,} kWh/yr`")
+            st.markdown(f"**Gross Annual Revenue:** `${round(payback['annual_revenue']):,}/yr`")
+            st.markdown(
+                f"**Annual Utility & O&M Costs:** `${round(payback['annual_operating_cost']):,}/yr` "
+                f"(`Energy ${round(payback['annual_energy_cost']):,}` + `O&M ${round(payback['annual_om_cost']):,}`)"
+            )
+            st.markdown(
+                f"**Annual Net Operating Income (NOI):** **`${round(payback['annual_noi']):,}/yr`**"
+            )
+            st.markdown(f"**Simple Payback Period:** **`{payback_str}`**")
+            st.markdown(f"**5-Year Cumulative ROI:** **`{roi_5yr_str}`**")
+
+            if not payback["is_viable"]:
+                if retail_price <= utility_cost:
+                    st.warning(
+                        f"⚠️ **Not viable:** Retail charging price (`${retail_price:.2f}/kWh`) is at or below "
+                        f"blended utility energy cost (`${utility_cost:.2f}/kWh`), producing an annual NOI of "
+                        f"`${round(payback['annual_noi']):,}/yr`."
+                    )
+                else:
+                    st.warning(
+                        f"⚠️ **Not viable:** Annual NOI is `${round(payback['annual_noi']):,}/yr` "
+                        "(gross charging margin does not cover annual O&M expenses)."
+                    )
+
+            st.caption(
+                "Editable heuristic estimate based on local traffic, Multi-Unit Dwelling density, "
+                "and charger gap signals; not an investment forecast."
             )
 
             # Inline Utilization & 5-Year Payback Estimator
@@ -2216,6 +2529,9 @@ if selected_site:
                 f"net CAPEX ${int(net_capex):,}, "
                 f"annual NOI ${round(payback['annual_noi']):,}, "
                 f"simple payback {payback_str}, 5-year ROI {roi_5yr_str}."
+                f"Section 30C ROI estimate updated for {selected_site.get('site_title', 'Unknown Site')} "
+                f"({ports} ports at {power}): Gross CAPEX ${int(gross_capex):,}, "
+                f"unverified scenario credit ${int(tax_credit):,}, net CAPEX ${int(net_capex):,}."
             )
         else:
             st.markdown(

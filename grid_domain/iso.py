@@ -322,6 +322,12 @@ def fetch_eia_region_load(
             return (load_pct, True, f"Live EIA-930 ({respondent})")
     except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError) as exc:
         logger.debug("EIA-930 telemetry lookup failed for %s: %s", respondent, exc)
+    except (requests.RequestException, ValueError, TypeError, KeyError):
+        return (
+            BASELINE_REGION_LOAD_PCT,
+            False,
+            f"Baseline Fallback ({respondent}, EIA-930 offline)",
+        )
     except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
         import logging
 

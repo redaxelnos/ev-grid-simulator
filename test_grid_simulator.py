@@ -1,5 +1,4 @@
 import ast
-import os
 import shutil
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -32,7 +31,8 @@ def test_load_data_has_cache_ttl():
         node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "load_data"
     )
     cache_decorators = [
-        dec for dec in load_data_node.decorator_list
+        dec
+        for dec in load_data_node.decorator_list
         if isinstance(dec, ast.Call)
         and isinstance(dec.func, ast.Attribute)
         and dec.func.attr == "cache_data"
@@ -100,9 +100,14 @@ def test_offline_charger_fallback_and_hud_join(mock_behavior):
         }
         mock_session.get.return_value = resp
 
-    with patch("grid_simulator.requests.Session", return_value=mock_session), patch(
-        "grid_simulator._get_secret",
-        side_effect=lambda k, d=None: "test-nrel-key" if k == "NREL_API_KEY" else (None if k == "DATABASE_URL" else d),
+    with (
+        patch("grid_simulator.requests.Session", return_value=mock_session),
+        patch(
+            "grid_simulator._get_secret",
+            side_effect=lambda k, d=None: (
+                "test-nrel-key" if k == "NREL_API_KEY" else (None if k == "DATABASE_URL" else d)
+            ),
+        ),
     ):
         candidate_df, chargers_df, trans_df, dataset_status = grid_simulator.load_data()
 
@@ -154,9 +159,14 @@ def test_live_nrel_api_success():
     }
     mock_session.get.return_value = resp
 
-    with patch("grid_simulator.requests.Session", return_value=mock_session), patch(
-        "grid_simulator._get_secret",
-        side_effect=lambda k, d=None: "test-nrel-key" if k == "NREL_API_KEY" else (None if k == "DATABASE_URL" else d),
+    with (
+        patch("grid_simulator.requests.Session", return_value=mock_session),
+        patch(
+            "grid_simulator._get_secret",
+            side_effect=lambda k, d=None: (
+                "test-nrel-key" if k == "NREL_API_KEY" else (None if k == "DATABASE_URL" else d)
+            ),
+        ),
     ):
         candidate_df, chargers_df, _, dataset_status = grid_simulator.load_data()
 
@@ -168,7 +178,12 @@ def test_live_nrel_api_success():
 
 def test_valid_geoparquet_traffic_spatial_join_compatible(tmp_path, monkeypatch):
     """If a valid GeoParquet dlc_traffic.parquet is dropped in later, the EPSG:2272 spatial join works."""
-    for fname in ["county_boundaries.parquet", "gas_stations.parquet", "chargers.parquet", "dlc_hud_muds.parquet"]:
+    for fname in [
+        "county_boundaries.parquet",
+        "gas_stations.parquet",
+        "chargers.parquet",
+        "dlc_hud_muds.parquet",
+    ]:
         shutil.copy(REPO_DIR / fname, tmp_path / fname)
 
     valid_traffic = gpd.GeoDataFrame(
@@ -188,8 +203,12 @@ def test_valid_geoparquet_traffic_spatial_join_compatible(tmp_path, monkeypatch)
     mock_session = MagicMock()
     mock_session.get.side_effect = requests.exceptions.ConnectionError("offline")
 
-    with patch("grid_simulator.requests.Session", return_value=mock_session), patch(
-        "grid_simulator._get_secret", side_effect=lambda k, d=None: None if k == "DATABASE_URL" else d
+    with (
+        patch("grid_simulator.requests.Session", return_value=mock_session),
+        patch(
+            "grid_simulator._get_secret",
+            side_effect=lambda k, d=None: None if k == "DATABASE_URL" else d,
+        ),
     ):
         candidate_df, _, _, dataset_status = grid_simulator.load_data()
 
@@ -219,17 +238,28 @@ def test_format_traffic_display_fallback_vs_empirical():
 
 def test_missing_traffic_geometry_sets_fallback_status(tmp_path, monkeypatch):
     """When dlc_traffic.parquet lacks geometry, load_data() flags traffic as fallback."""
-    for fname in ["county_boundaries.parquet", "gas_stations.parquet", "chargers.parquet", "dlc_hud_muds.parquet"]:
+    for fname in [
+        "county_boundaries.parquet",
+        "gas_stations.parquet",
+        "chargers.parquet",
+        "dlc_hud_muds.parquet",
+    ]:
         shutil.copy(REPO_DIR / fname, tmp_path / fname)
 
-    pd.DataFrame({"CUR_AADT": [12000], "TRK_PCT": [5.0]}).to_parquet(tmp_path / "dlc_traffic.parquet")
+    pd.DataFrame({"CUR_AADT": [12000], "TRK_PCT": [5.0]}).to_parquet(
+        tmp_path / "dlc_traffic.parquet"
+    )
     monkeypatch.chdir(tmp_path)
 
     mock_session = MagicMock()
     mock_session.get.side_effect = requests.exceptions.ConnectionError("offline")
 
-    with patch("grid_simulator.requests.Session", return_value=mock_session), patch(
-        "grid_simulator._get_secret", side_effect=lambda k, d=None: None if k == "DATABASE_URL" else d
+    with (
+        patch("grid_simulator.requests.Session", return_value=mock_session),
+        patch(
+            "grid_simulator._get_secret",
+            side_effect=lambda k, d=None: None if k == "DATABASE_URL" else d,
+        ),
     ):
         _, _, _, dataset_status = grid_simulator.load_data()
 

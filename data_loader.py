@@ -192,6 +192,14 @@ def load_hud_muds(
         crs="EPSG:4326",
     )
 
+    return mud_gdf, {
+        "mode": "empirical",
+        "label": "HUD Empirical",
+        "source_name": source_name,
+        "refreshed_at": refreshed_at,
+        "row_count": len(mud_gdf),
+        "warning": None,
+    }
     return mud_gdf, DataEnvelope(
         status=DataStatus.LIVE,
         data=None,
@@ -272,7 +280,9 @@ def load_traffic(
             warning=msg,
         ).to_status_dict()
 
-    traffic_gdf = traffic_gdf[traffic_gdf.geometry.notna() & (~traffic_gdf.geometry.is_empty)].copy()
+    traffic_gdf = traffic_gdf[
+        traffic_gdf.geometry.notna() & (~traffic_gdf.geometry.is_empty)
+    ].copy()
     if traffic_gdf.empty:
         msg = f"PennDOT traffic dataset ({file_path.name}) contains only empty geometries; traffic metrics are Unavailable."
         return gpd.GeoDataFrame(), DataEnvelope(
@@ -316,6 +326,14 @@ def load_traffic(
     if traffic_gdf.crs is None:
         traffic_gdf = traffic_gdf.set_crs("EPSG:4326")
 
+    return traffic_gdf, {
+        "mode": "empirical",
+        "label": "PennDOT Empirical",
+        "source_name": source_name,
+        "refreshed_at": refreshed_at,
+        "row_count": len(traffic_gdf),
+        "warning": None,
+    }
     return traffic_gdf, DataEnvelope(
         status=DataStatus.LIVE,
         data=None,
@@ -389,7 +407,9 @@ def _load_offline_chargers(
 
     try:
         offline_gdf = gpd.read_parquet(file_path)
-        offline_gdf = offline_gdf[offline_gdf.geometry.notna() & (~offline_gdf.geometry.is_empty)].copy()
+        offline_gdf = offline_gdf[
+            offline_gdf.geometry.notna() & (~offline_gdf.geometry.is_empty)
+        ].copy()
         if offline_gdf.empty:
             raise ValueError(f"{file_path.name} contains zero valid charger points.")
         offline_gdf = _normalize_chargers_gdf(offline_gdf)
@@ -398,6 +418,8 @@ def _load_offline_chargers(
             "label": f"Offline Snapshot ({snapshot_date})",
             "source_name": source_name,
             "refreshed_at": refreshed_at,
+            "row_count": len(offline_gdf),
+            "warning": f"{reason} Loaded {len(offline_gdf)} bundled DCFC stations from {file_path.name} (snapshot {snapshot_date}).",
             "row_count": int(len(offline_gdf)),
             "warning": f"{reason} Loaded {len(offline_gdf)} bundled fast-charging stations from offline snapshot ({snapshot_date}).",
         }
@@ -479,19 +501,29 @@ def load_chargers(
             else:
                 nlr_df = pd.DataFrame(stations)
                 if "ev_dc_fast_num" in nlr_df.columns:
-                    nlr_df["ev_dc_fast_num"] = pd.to_numeric(nlr_df["ev_dc_fast_num"], errors="coerce").fillna(0)
+                    nlr_df["ev_dc_fast_num"] = pd.to_numeric(
+                        nlr_df["ev_dc_fast_num"], errors="coerce"
+                    ).fillna(0)
                     dcfc_df = nlr_df[nlr_df["ev_dc_fast_num"] > 0].copy()
                 else:
                     dcfc_df = nlr_df.copy()
 
-                if dcfc_df.empty or "longitude" not in dcfc_df.columns or "latitude" not in dcfc_df.columns:
-                    fallback_reason = "NREL/NLR API returned zero DC fast-charging stations with coordinates."
+                if (
+                    dcfc_df.empty
+                    or "longitude" not in dcfc_df.columns
+                    or "latitude" not in dcfc_df.columns
+                ):
+                    fallback_reason = (
+                        "NREL/NLR API returned zero DC fast-charging stations with coordinates."
+                    )
                 else:
                     dcfc_df["longitude"] = pd.to_numeric(dcfc_df["longitude"], errors="coerce")
                     dcfc_df["latitude"] = pd.to_numeric(dcfc_df["latitude"], errors="coerce")
                     dcfc_df = dcfc_df.dropna(subset=["longitude", "latitude"])
                     if dcfc_df.empty:
-                        fallback_reason = "NREL/NLR API returned zero DCFC stations with valid coordinates."
+                        fallback_reason = (
+                            "NREL/NLR API returned zero DCFC stations with valid coordinates."
+                        )
                     else:
                         nlr_gdf = gpd.GeoDataFrame(
                             dcfc_df,
@@ -502,9 +534,19 @@ def load_chargers(
                             nlr_gdf, county_boundaries, how="inner", predicate="intersects"
                         )
                         if local_chargers_gdf.empty:
-                            fallback_reason = "NREL/NLR API returned zero DCFC stations inside the DLC footprint."
+                            fallback_reason = (
+                                "NREL/NLR API returned zero DCFC stations inside the DLC footprint."
+                            )
                         else:
                             local_chargers_gdf = _normalize_chargers_gdf(local_chargers_gdf)
+                            return local_chargers_gdf, {
+                                "mode": "live",
+                                "label": "Live NREL API",
+                                "source_name": "NREL/NLR Alternative Fuel Stations API (Live)",
+                                "refreshed_at": None,
+                                "row_count": len(local_chargers_gdf),
+                                "warning": None,
+                            }
                             return local_chargers_gdf, DataEnvelope(
                                 status=DataStatus.LIVE,
                                 data=None,
@@ -577,6 +619,12 @@ def compute_site_metrics(
     tract_warnings_out: list[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Run EPSG:2272 nearest-neighbor spatial joins and compute empirical site metrics."""
+    gas_m = gas_stations_gdf.to_crs(epsg=2272).reset_index(drop=True)
+    gas_m = gas_m.drop(
+        columns=[
+            col for col in ["index", "index_left", "index_right", "level_0"] if col in gas_m.columns
+        ]
+    )
     gas_final = gas_stations_gdf.reset_index(drop=True).copy()
     gas_final = gas_final.drop(columns=[col for col in _INDEX_CONFLICT_COLS if col in gas_final.columns])
     if gas_final.crs is not None and gas_final.crs.to_epsg() != 4326:
@@ -589,6 +637,35 @@ def compute_site_metrics(
         chargers_copy["target_lon"] = chargers_copy.geometry.x
         chargers_copy["target_lat"] = chargers_copy.geometry.y
 
+        chargers_m = chargers_copy.to_crs(epsg=2272).reset_index(drop=True)
+        chargers_m = chargers_m.drop(
+            columns=[
+                col
+                for col in ["index", "index_left", "index_right", "level_0"]
+                if col in chargers_m.columns
+            ]
+        )
+
+        nearest_join = gpd.sjoin_nearest(
+            gas_m,
+            chargers_m[
+                [
+                    "geometry",
+                    "station_name",
+                    "target_lon",
+                    "target_lat",
+                    "ev_dc_fast_num",
+                    "ev_network",
+                ]
+            ],
+            how="left",
+            distance_col="dist_feet",
+        )
+        nearest_join = nearest_join[~nearest_join.index.duplicated(keep="first")].reset_index(
+            drop=True
+        )
+        nearest_join["dist_miles"] = (nearest_join["dist_feet"] / 5280.0).round(2)
+        gas_final = nearest_join.to_crs(epsg=4326)
         charger_cols = ["station_name", "target_lon", "target_lat", "ev_dc_fast_num", "ev_network"]
         charger_nearest = join_nearest_miles(
             gas_2272,
@@ -607,6 +684,34 @@ def compute_site_metrics(
         gas_final["station_name"] = "Unavailable"
 
     # 2. Transmission Distance Join (EPSG:2272)
+    if not transmission_gdf.empty and not gas_final.empty:
+        gas_final_m = gas_final.to_crs(epsg=2272).reset_index(drop=True)
+        gas_final_m = gas_final_m.drop(
+            columns=[
+                col
+                for col in ["index", "index_left", "index_right", "level_0"]
+                if col in gas_final_m.columns
+            ]
+        )
+
+        trans_m = transmission_gdf.to_crs(epsg=2272).reset_index(drop=True)
+        trans_m = trans_m.drop(
+            columns=[
+                col
+                for col in ["index", "index_left", "index_right", "level_0"]
+                if col in trans_m.columns
+            ]
+        )
+
+        trans_nearest = gpd.sjoin_nearest(
+            gas_final_m, trans_m, how="left", distance_col="trans_dist_feet"
+        )
+        trans_nearest = trans_nearest[~trans_nearest.index.duplicated(keep="first")].reset_index(
+            drop=True
+        )
+        gas_final["trans_dist_miles"] = (
+            (trans_nearest["trans_dist_feet"] / 5280.0).fillna(2.0).round(2)
+        )
     if not transmission_gdf.empty and not gas_2272.empty:
         trans_nearest = join_nearest_miles(
             gas_2272,
@@ -618,6 +723,40 @@ def compute_site_metrics(
         gas_final["trans_dist_miles"] = np.nan
 
     # 3. PennDOT Traffic Spatial Join (EPSG:2272, Case-Insensitive Resolution)
+    if not traffic_gdf.empty and not gas_final.empty:
+        gas_final_m = gas_final.to_crs(epsg=2272).reset_index(drop=True)
+        drop_cols = [
+            col
+            for col in [
+                "index",
+                "index_left",
+                "index_right",
+                "level_0",
+                "CUR_AADT",
+                "cur_aadt",
+                "TRK_PCT",
+                "trk_pct",
+            ]
+            if col in gas_final_m.columns
+        ]
+        gas_final_m = gas_final_m.drop(columns=drop_cols)
+
+        traffic_m = traffic_gdf.to_crs(epsg=2272).reset_index(drop=True)
+        traffic_m = traffic_m.drop(
+            columns=[
+                col
+                for col in ["index", "index_left", "index_right", "level_0"]
+                if col in traffic_m.columns
+            ]
+        )
+
+        traffic_nearest = gpd.sjoin_nearest(
+            gas_final_m, traffic_m, how="left", distance_col="traffic_dist_feet"
+        )
+        traffic_nearest = traffic_nearest[
+            ~traffic_nearest.index.duplicated(keep="first")
+        ].reset_index(drop=True)
+
     if not traffic_gdf.empty and not gas_2272.empty:
         aadt_col = (
             "CUR_AADT"
@@ -638,11 +777,17 @@ def compute_site_metrics(
         )
 
         gas_final["aadt_index"] = (
+            pd.to_numeric(traffic_nearest[aadt_col], errors="coerce")
+            .fillna(DEFAULT_FALLBACK_AADT)
+            .astype(int)
             pd.to_numeric(traffic_nearest[aadt_col], errors="coerce").astype(float)
             if aadt_col
             else np.nan
         )
         gas_final["trk_pct"] = (
+            pd.to_numeric(traffic_nearest[trk_col], errors="coerce")
+            .fillna(DEFAULT_FALLBACK_TRK_PCT)
+            .astype(float)
             pd.to_numeric(traffic_nearest[trk_col], errors="coerce").astype(float)
             if trk_col
             else np.nan
@@ -652,6 +797,40 @@ def compute_site_metrics(
         gas_final["trk_pct"] = np.nan
 
     # 4. HUD MUD Spatial Join (EPSG:2272, Case-Insensitive Resolution)
+    if not mud_gdf.empty and not gas_final.empty:
+        gas_final_m = gas_final.to_crs(epsg=2272).reset_index(drop=True)
+        drop_cols = [
+            col
+            for col in [
+                "index",
+                "index_left",
+                "index_right",
+                "level_0",
+                "PROPERTY_NAME_TEXT",
+                "property_name_text",
+                "TOTAL_UNIT_COUNT",
+                "total_unit_count",
+            ]
+            if col in gas_final_m.columns
+        ]
+        gas_final_m = gas_final_m.drop(columns=drop_cols)
+
+        mud_m = mud_gdf.to_crs(epsg=2272).reset_index(drop=True)
+        mud_m = mud_m.drop(
+            columns=[
+                col
+                for col in ["index", "index_left", "index_right", "level_0"]
+                if col in mud_m.columns
+            ]
+        )
+
+        mud_nearest = gpd.sjoin_nearest(
+            gas_final_m, mud_m, how="left", distance_col="mud_dist_feet"
+        )
+        mud_nearest = mud_nearest[~mud_nearest.index.duplicated(keep="first")].reset_index(
+            drop=True
+        )
+
     if not mud_gdf.empty and not gas_2272.empty:
         name_col = (
             "PROPERTY_NAME_TEXT"
@@ -673,6 +852,9 @@ def compute_site_metrics(
 
         gas_final["nearest_mud_name"] = mud_nearest[name_col].fillna("Unavailable") if name_col else "Unavailable"
         gas_final["nearest_mud_units"] = (
+            pd.to_numeric(mud_nearest[unit_col], errors="coerce").fillna(0).astype(int)
+            if unit_col
+            else 0
             pd.to_numeric(mud_nearest[unit_col], errors="coerce").astype(float) if unit_col else np.nan
         )
         gas_final["mud_dist_miles"] = mud_nearest["mud_dist_miles"].round(2)
@@ -686,7 +868,11 @@ def compute_site_metrics(
 
     if tracts_gdf is None or tract_meta is None:
         tracts_gdf, tract_meta, tract_load_warning = load_tract_dataset()
-        if tract_load_warning and tract_warnings_out is not None and tract_load_warning not in tract_warnings_out:
+        if (
+            tract_load_warning
+            and tract_warnings_out is not None
+            and tract_load_warning not in tract_warnings_out
+        ):
             tract_warnings_out.append(tract_load_warning)
     gas_final, join_warnings = assign_tract_eligibility(gas_final, tracts_gdf, tract_meta)
     if tract_warnings_out is not None:
@@ -696,6 +882,8 @@ def compute_site_metrics(
     gas_final["source_lon"] = gas_final.geometry.x
     gas_final["source_lat"] = gas_final.geometry.y
 
+    gas_final["real_grid_stress"] = (
+        (50.0 + (gas_final["trans_dist_miles"] * 16.5)).clip(20.0, 100.0).round(1)
     gas_final = round_distance_columns(
         gas_final,
         columns=("dist_miles", "trans_dist_miles", "mud_dist_miles"),
@@ -709,6 +897,13 @@ def compute_site_metrics(
     gas_final["site_title"] = gas_final.get("name", pd.Series(["Gas Station"] * len(gas_final))).fillna(
         "Candidate Conversion Site"
     )
+
+    gas_final["feeder_headroom_pct"] = np.clip(
+        100.0 - (gas_final["trans_dist_miles"] * 35.0), 10.0, 95.0
+    ).round(1)
+    gas_final["site_title"] = gas_final.get(
+        "name", pd.Series(["Gas Station"] * len(gas_final))
+    ).fillna("Candidate Conversion Site")
 
     dataset_vintage_label = (tract_meta or {}).get("dataset_vintage", DEFAULT_VINTAGE)
 

@@ -48,7 +48,7 @@ def load_tract_dataset(
     if m_path.exists():
         try:
             metadata = json.loads(m_path.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, json.JSONDecodeError):
             metadata = {}
 
     if not p_path.exists():
@@ -61,7 +61,7 @@ def load_tract_dataset(
 
     try:
         tracts_gdf = gpd.read_parquet(p_path)
-    except Exception as exc:
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
         return (
             None,
             metadata,
@@ -147,7 +147,11 @@ def assign_tract_eligibility(
         return result, warnings_list
 
     sites_wgs84 = result.set_crs("EPSG:4326") if result.crs is None else result.to_crs("EPSG:4326")
-    tracts_wgs84 = tracts_gdf.set_crs("EPSG:4326") if tracts_gdf.crs is None else tracts_gdf.to_crs("EPSG:4326")
+    tracts_wgs84 = (
+        tracts_gdf.set_crs("EPSG:4326")
+        if tracts_gdf.crs is None
+        else tracts_gdf.to_crs("EPSG:4326")
+    )
 
     # Preserve original index for 1-to-1 mapping back to `result`
     sites_clean = sites_wgs84[["geometry"]].copy()
@@ -195,7 +199,11 @@ def assign_tract_eligibility(
     def _30c_status(row: pd.Series) -> str:
         if not row["tract_verified"]:
             return "Unverified (Credits Disabled)"
-        return "Eligible (Verified IRS 30C Tract)" if row["is_30c_eligible"] else "Ineligible (Non-30C Tract)"
+        return (
+            "Eligible (Verified IRS 30C Tract)"
+            if row["is_30c_eligible"]
+            else "Ineligible (Non-30C Tract)"
+        )
 
     def _combined_basis(row: pd.Series) -> str:
         if not row["tract_verified"]:

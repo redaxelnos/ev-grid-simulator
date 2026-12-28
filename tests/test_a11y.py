@@ -1,4 +1,5 @@
 import ast
+import importlib
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -10,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import a11y_helpers
+a11y_helpers = importlib.import_module("a11y_helpers")
 
 
 def test_build_heading_html_decouples_semantic_and_visual_levels():
@@ -38,13 +39,17 @@ def test_format_markdown_list_strips_unicode_bullets():
 
 
 def test_build_live_region_html_aria_attributes():
-    polite = a11y_helpers.build_live_region_html("kpi-status", "12 sites <ready>", politeness="polite")
+    polite = a11y_helpers.build_live_region_html(
+        "kpi-status", "12 sites <ready>", politeness="polite"
+    )
     assert 'role="status"' in polite
     assert 'aria-live="polite"' in polite
     assert 'aria-atomic="true"' in polite
     assert "12 sites &lt;ready&gt;" in polite
 
-    alert = a11y_helpers.build_live_region_html("alert-status", "No results", politeness="assertive")
+    alert = a11y_helpers.build_live_region_html(
+        "alert-status", "No results", politeness="assertive"
+    )
     assert 'role="alert"' in alert
     assert 'aria-live="assertive"' in alert
     assert 'aria-atomic="true"' in alert
@@ -55,7 +60,9 @@ def test_live_region_updates_stable_placeholder_in_place():
     fake_container = MagicMock()
     fake_container.empty.return_value = fake_placeholder
 
-    region = a11y_helpers.mount_live_region("ev-kpi-status", politeness="polite", container=fake_container)
+    region = a11y_helpers.mount_live_region(
+        "ev-kpi-status", politeness="polite", container=fake_container
+    )
     fake_container.empty.assert_called_once()
     assert fake_placeholder.markdown.call_count == 1
 
@@ -77,16 +84,22 @@ def test_grid_simulator_uses_shared_helpers_and_valid_heading_outline():
 
     assert "from a11y_helpers import" in source
     assert "st.subheader(" not in source
-    assert "mount_live_region(\"ev-kpi-status\"" in source
-    assert "mount_live_region(\"ev-roi-status\"" in source
-    assert "mount_live_region(\"ev-alert-status\"" in source
+    assert 'mount_live_region("ev-kpi-status"' in source
+    assert 'mount_live_region("ev-roi-status"' in source
+    assert 'mount_live_region("ev-alert-status"' in source
 
     heading_levels = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "render_heading":
-            for kw in node.keywords:
-                if kw.arg == "level" and isinstance(kw.value, ast.Constant):
-                    heading_levels.append(kw.value.value)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "render_heading"
+        ):
+            heading_levels.extend(
+                kw.value.value
+                for kw in node.keywords
+                if kw.arg == "level" and isinstance(kw.value, ast.Constant)
+            )
     assert 2 in heading_levels
     assert 3 in heading_levels
     assert 4 in heading_levels
@@ -122,7 +135,11 @@ def test_build_accessible_table_html_renders_semantic_table():
         df,
         caption="Candidate Sites",
         columns=["site_title", "status", "dist_miles"],
-        column_labels={"site_title": "Site Name", "status": "Classification", "dist_miles": "Nearest DCFC (mi)"},
+        column_labels={
+            "site_title": "Site Name",
+            "status": "Classification",
+            "dist_miles": "Nearest DCFC (mi)",
+        },
     )
     assert '<table class="a11y-data-table">' in markup
     assert "<caption>Candidate Sites</caption>" in markup

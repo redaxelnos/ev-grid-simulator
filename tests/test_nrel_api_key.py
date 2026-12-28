@@ -24,7 +24,7 @@ def _extract_api_key_info(url, params=None, headers=None):
     parsed = urlparse(url)
     query_params = parse_qs(parsed.query)
     key = None
-    if "api_key" in query_params and query_params["api_key"]:
+    if query_params.get("api_key"):
         key = query_params["api_key"][0]
     elif params and params.get("api_key"):
         key = str(params["api_key"])

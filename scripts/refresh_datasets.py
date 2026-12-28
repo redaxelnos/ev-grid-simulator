@@ -11,8 +11,8 @@ in `data_manifest.json`.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -185,7 +185,9 @@ def write_traffic_geoparquet(gdf: gpd.GeoDataFrame, output_path: Path) -> Path:
     return output_path
 
 
-def inspect_parquet_dataset(file_path: Path, metadata: dict[str, str], refreshed_at: str) -> dict[str, Any]:
+def inspect_parquet_dataset(
+    file_path: Path, metadata: dict[str, str], refreshed_at: str
+) -> dict[str, Any]:
     """Inspect a bundled Parquet file and build its manifest entry."""
     entry: dict[str, Any] = {
         "file": metadata["file"],
@@ -219,16 +221,18 @@ def inspect_parquet_dataset(file_path: Path, metadata: dict[str, str], refreshed
                 and not gdf.geometry.is_empty.all()
             )
             entry["geoparquet_valid"] = bool(valid_geoms)
-            entry["crs"] = f"EPSG:{gdf.crs.to_epsg()}" if gdf.crs and gdf.crs.to_epsg() else str(gdf.crs)
+            entry["crs"] = (
+                f"EPSG:{gdf.crs.to_epsg()}" if gdf.crs and gdf.crs.to_epsg() else str(gdf.crs)
+            )
             entry["geometry_source"] = "geoparquet"
-        except Exception:
+        except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
             entry["geoparquet_valid"] = False
     else:
         df = pd.read_parquet(file_path)
-        entry["row_count"] = int(len(df))
+        entry["row_count"] = len(df)
         if {"LAT", "LON"}.issubset(df.columns):
             valid_coords = df[["LAT", "LON"]].dropna()
-            entry["valid_coordinate_rows"] = int(len(valid_coords))
+            entry["valid_coordinate_rows"] = len(valid_coords)
             entry["crs"] = "EPSG:4326"
             entry["geometry_source"] = "lat_lon_columns"
 
@@ -270,7 +274,7 @@ def run_etl(output_dir: Path, skip_fetch: bool = False) -> dict[str, Any]:
     if manifest_path.exists():
         try:
             existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, json.JSONDecodeError):
             existing_manifest = None
 
     refreshed: set[str] = set()

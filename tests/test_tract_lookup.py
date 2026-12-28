@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import time
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -37,7 +37,7 @@ def test_bundled_eligibility_table_integrity():
     assert c30_count > 40000
     sample_geoid, sample_row = next(iter(table.items()))
     assert len(sample_geoid) == 11 and sample_geoid.isdigit()
-    assert "dataset_vintage" in sample_row and sample_row["dataset_vintage"]
+    assert sample_row.get("dataset_vintage")
 
 
 def test_lookup_succeeds_via_census_geocoder():
@@ -53,9 +53,7 @@ def test_lookup_succeeds_via_census_geocoder():
         {
             "result": {
                 "geographies": {
-                    "Census Tracts": [
-                        {"GEOID": "42003020100", "NAME": "Census Tract 201"}
-                    ]
+                    "Census Tracts": [{"GEOID": "42003020100", "NAME": "Census Tract 201"}]
                 }
             }
         }

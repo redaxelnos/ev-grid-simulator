@@ -9,6 +9,7 @@ import json
 import warnings
 from shapely.geometry import shape
 from shapely import wkt
+from ui_theme import get_pydeck_tooltip_style, inject_accessible_theme
 
 warnings.filterwarnings('ignore')
 
@@ -17,14 +18,7 @@ warnings.filterwarnings('ignore')
 # ---------------------------------------------------------
 st.set_page_config(layout="wide", page_title="EV Grid Command Terminal")
 
-st.markdown("""
-<style>
-    .stApp { background-color: #0d1117; color: #c9d1d9; }
-    div[data-testid="stMetricValue"] { font-family: 'Consolas', monospace; font-size: 28px; color: #00ff88; text-shadow: 0 0 8px rgba(0,255,136,0.3); }
-    div[data-testid="stMetricLabel"] { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: #8b949e; }
-    hr { border-color: #30363d; margin: 8px 0; }
-</style>
-""", unsafe_allow_html=True)
+inject_accessible_theme()
 
 st.title("⚡ EV Grid Command & Empirical Analytics Terminal (DLC Footprint)")
 
@@ -464,7 +458,7 @@ view_state = pdk.ViewState(
 
 tooltip = {
     "html": "<b>{site_title}</b><br/><i>Click to load Empirical Site Dossier below</i>",
-    "style": {"color": "white", "backgroundColor": "#0d1117", "border": "1px solid #30363d", "fontFamily": "Consolas, monospace", "fontSize": "12px"}
+    "style": get_pydeck_tooltip_style(),
 }
 
 r = pdk.Deck(

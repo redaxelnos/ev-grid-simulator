@@ -764,6 +764,7 @@ def compute_site_metrics(
         columns=("dist_miles", "trans_dist_miles", "mud_dist_miles"),
     )
     gas_final["real_grid_stress"] = gas_final["trans_dist_miles"].apply(
+        lambda d: np.nan if pd.isna(d) else compute_grid_stress(d)
         lambda d: compute_grid_stress(d) if pd.notna(d) else np.nan
     )
     gas_final["stress_display"] = gas_final["real_grid_stress"].apply(format_stress_index)

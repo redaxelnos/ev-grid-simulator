@@ -317,6 +317,12 @@ def fetch_eia_region_load(
         if actual_demand is not None and forecast_demand and forecast_demand > 0:
             load_pct = round((actual_demand / forecast_demand) * 100.0, 1)
             return (load_pct, True, f"Live EIA-930 ({respondent})")
+    except (requests.RequestException, ValueError, TypeError, KeyError):
+        return (
+            BASELINE_REGION_LOAD_PCT,
+            False,
+            f"Baseline Fallback ({respondent}, EIA-930 offline)",
+        )
     except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
         import logging
 

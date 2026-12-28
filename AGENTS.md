@@ -26,6 +26,7 @@ pytest
 
 - Ruff configuration is defined in `pyproject.toml` (pinned to `ruff==0.17.6` in CI and `.pre-commit-config.yaml`).
 - Do not disable lint rules, add `# noqa` suppressions for fixable issues, or mask failures with `--exit-zero`.
+
 ## Dependency Management
 
 - `pyproject.toml` is the source of truth for direct runtime dependencies (`requires-python = ">=3.11"`).

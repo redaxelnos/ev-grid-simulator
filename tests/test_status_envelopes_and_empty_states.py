@@ -7,7 +7,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import geopandas as gpd
-import pandas as pd
 import pytest
 import requests
 import streamlit as st
@@ -50,7 +49,9 @@ def test_compute_site_metrics_returns_nan_instead_of_hardcoded_fallbacks():
     assert (candidate_df["nearest_mud_name"] == "Unavailable").all()
 
 
-def test_missing_all_optional_sources_renders_unavailable_in_kpis_and_dossier(monkeypatch, tmp_path: Path):
+def test_missing_all_optional_sources_renders_unavailable_in_kpis_and_dossier(
+    monkeypatch, tmp_path: Path
+):
     # Copy only required base files (omit traffic, hud_muds, chargers)
     for fname in ["county_boundaries.parquet", "gas_stations.parquet"]:
         shutil.copy(REPO_ROOT / fname, tmp_path / fname)
@@ -129,7 +130,9 @@ def test_j40_filter_empty_state_shows_guided_banner_and_clear_button(monkeypatch
         assert not at.exception
 
         assert at.metric[0].value == "0"
-        assert any("No Candidate Sites Match the Justice40 DAC Filter" in w.value for w in at.warning)
+        assert any(
+            "No Candidate Sites Match the Justice40 DAC Filter" in w.value for w in at.warning
+        )
         clear_btns = [b for b in at.button if b.key == "clear_j40_filter_btn"]
         assert clear_btns
 

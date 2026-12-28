@@ -22,6 +22,7 @@ select = [
 quote-style = "double"
 indent-style = "space"
 line-ending = "auto"
+
 [project]
 name = "ev-grid-simulator"
 version = "0.1.0"

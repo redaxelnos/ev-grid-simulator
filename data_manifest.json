@@ -1,4 +1,37 @@
 {
+  "schema_version": "1.0",
+  "generated_at": "2026-12-28T16:45:17+00:00",
+  "footprint": "Duquesne Light Company (Allegheny & Beaver Counties, PA)",
+  "datasets": {
+    "traffic": {
+      "file": "dlc_traffic.parquet",
+      "source_name": "PennDOT Roadway Traffic Volumes (RMSSEG - Allegheny & Beaver Counties)",
+      "source_url": "https://gis.penndot.pa.gov/gis/rest/services/opendata/roadwaytraffic/MapServer/0",
+      "refreshed_at": "2026-12-28T16:45:17+00:00",
+      "exists": true,
+      "row_count": 3652,
+      "geoparquet_valid": true,
+      "geometry_source": "geoparquet",
+      "crs": "EPSG:4326",
+      "columns": [
+        "ST_RT_NO",
+        "CUR_AADT",
+        "TRK_PCT",
+        "SEG_LNGTH_FEET",
+        "CTY_CODE",
+        "geometry"
+      ]
+    },
+    "hud_muds": {
+      "file": "dlc_hud_muds.parquet",
+      "source_name": "HUD Multifamily Assisted Properties (DLC Footprint)",
+      "source_url": "https://hudgis-hud.opendata.arcgis.com/",
+      "refreshed_at": "2026-12-28T16:43:08+00:00",
+      "exists": true,
+      "row_count": 85,
+      "geoparquet_valid": false,
+      "geometry_source": "lat_lon_columns",
+      "crs": "EPSG:4326",
   "repository": "redaxelnos/ev-grid-simulator",
   "generated_at": "2026-12-28T16:50:11.090132+00:00",
   "datasets_validated": 5,
@@ -46,6 +79,57 @@
         "PROGRAM_TYPE1",
         "PRIMARY_FINANCING_TYPE"
       ],
+      "valid_coordinate_rows": 85
+    },
+    "chargers": {
+      "file": "chargers.parquet",
+      "source_name": "NREL AFDC Offline DCFC Snapshot (DLC Footprint)",
+      "source_url": "https://developer.nlr.gov/api/alt-fuel-stations/v1.json",
+      "refreshed_at": "2026-12-28T16:43:08+00:00",
+      "exists": true,
+      "row_count": 5,
+      "geoparquet_valid": true,
+      "geometry_source": "geoparquet",
+      "crs": "EPSG:4326",
+      "columns": [
+        "station_name",
+        "ev_network",
+        "ev_dc_fast_num",
+        "geometry"
+      ]
+    },
+    "gas_stations": {
+      "file": "gas_stations.parquet",
+      "source_name": "OpenStreetMap Candidate Gas Station Sites (DLC Footprint)",
+      "source_url": "https://www.openstreetmap.org/",
+      "refreshed_at": "2026-12-28T16:43:08+00:00",
+      "exists": true,
+      "row_count": 67,
+      "geoparquet_valid": true,
+      "geometry_source": "geoparquet",
+      "crs": "EPSG:4326",
+      "columns": [
+        "name",
+        "geometry",
+        "element",
+        "id"
+      ]
+    },
+    "county_boundaries": {
+      "file": "county_boundaries.parquet",
+      "source_name": "Pennsylvania County Boundaries (Allegheny & Beaver)",
+      "source_url": "https://www.pasda.psu.edu/",
+      "refreshed_at": "2026-12-28T16:43:08+00:00",
+      "exists": true,
+      "row_count": 2,
+      "geoparquet_valid": true,
+      "geometry_source": "geoparquet",
+      "crs": "EPSG:4326",
+      "columns": [
+        "geometry"
+      ]
+    }
+  }
       "file_size_bytes": 13927,
       "refreshed_at": "2026-12-28T16:50:11.019754+00:00",
       "status": "ok"

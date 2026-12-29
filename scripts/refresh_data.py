@@ -3,7 +3,7 @@
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import geopandas as gpd
@@ -132,7 +132,7 @@ def validate_parquet(spec: dict) -> dict:
         "record_count": int(row_count),
         "columns": columns,
         "file_size_bytes": path.stat().st_size,
-        "refreshed_at": datetime.now(timezone.utc).isoformat(),
+        "refreshed_at": datetime.now(UTC).isoformat(),
         "status": "ok",
     }
 
@@ -162,7 +162,7 @@ def main() -> int:
 
     manifest = {
         "repository": "redaxelnos/ev-grid-simulator",
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "datasets_validated": len(entries),
         "datasets": entries,
     }

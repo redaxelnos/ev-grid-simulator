@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -246,7 +246,7 @@ def build_manifest(
     now_iso: str | None = None,
 ) -> dict[str, Any]:
     """Build the data_manifest.json payload for all bundled datasets."""
-    timestamp = now_iso or datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    timestamp = now_iso or datetime.now(UTC).replace(microsecond=0).isoformat()
     refreshed = refreshed_datasets or set()
     prev_datasets = (existing_manifest or {}).get("datasets", {})
 

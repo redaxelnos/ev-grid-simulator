@@ -6,7 +6,7 @@ import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any
 
 import pandas as pd
 import requests
@@ -29,13 +29,13 @@ class TractLookupResult:
 
     verified: bool
     unverified_mode: bool
-    geoid: Optional[str]
-    tract_name: Optional[str]
-    is_j40_dac: Optional[bool]
-    is_30c_eligible: Optional[bool]
+    geoid: str | None
+    tract_name: str | None
+    is_j40_dac: bool | None
+    is_30c_eligible: bool | None
     dataset_vintage: str
     source: str
-    error: Optional[str] = None
+    error: str | None = None
 
 
 def is_lookup_disabled_by_env() -> bool:
@@ -56,7 +56,7 @@ def _normalize_geoid(raw_geoid: Any) -> str:
 
 
 def load_eligibility_table(
-    path: Optional[Union[str, Path]] = None,
+    path: str | Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Load the bundled compact CEJST Justice40 and IRS Section 30C tract table."""
     table_path = Path(path) if path is not None else DEFAULT_LOOKUP_PATH
@@ -85,7 +85,7 @@ def load_eligibility_table(
     return table
 
 
-def _get_session(session: Optional[requests.Session]) -> tuple[requests.Session, bool]:
+def _get_session(session: requests.Session | None) -> tuple[requests.Session, bool]:
     if session is not None:
         return session, False
     created = requests.Session()
@@ -97,7 +97,7 @@ def fetch_tract_geoid_census(
     lat: float,
     lon: float,
     timeout: float = 4.0,
-    session: Optional[requests.Session] = None,
+    session: requests.Session | None = None,
 ) -> tuple[str, str]:
     """Resolve (lat, lon) to an 11-digit Census tract GEOID using the U.S. Census Geocoder."""
     http, should_close = _get_session(session)
@@ -137,7 +137,7 @@ def fetch_tract_geoid_tigerweb(
     lat: float,
     lon: float,
     timeout: float = 4.0,
-    session: Optional[requests.Session] = None,
+    session: requests.Session | None = None,
 ) -> tuple[str, str]:
     """Resolve (lat, lon) to an 11-digit Census tract GEOID via federal TIGERweb ArcGIS REST."""
     http, should_close = _get_session(session)
@@ -177,7 +177,7 @@ def fetch_tract_geoid(
     lat: float,
     lon: float,
     timeout: float = 4.0,
-    session: Optional[requests.Session] = None,
+    session: requests.Session | None = None,
 ) -> tuple[str, str, str]:
     """Resolve coordinates via Census Geocoder, falling back to federal TIGERweb ArcGIS REST."""
     if not (
@@ -208,7 +208,7 @@ def fetch_tract_geoid(
 
 def resolve_tract_from_geoid(
     geoid: str,
-    tract_name: Optional[str],
+    tract_name: str | None,
     source: str,
     eligibility_table: dict[str, dict[str, Any]],
 ) -> TractLookupResult:
@@ -261,9 +261,9 @@ def lookup_tract_eligibility(
     lon: float,
     enabled: bool = True,
     timeout: float = 4.0,
-    eligibility_table: Optional[dict[str, dict[str, Any]]] = None,
-    table_path: Optional[Union[str, Path]] = None,
-    session: Optional[requests.Session] = None,
+    eligibility_table: dict[str, dict[str, Any]] | None = None,
+    table_path: str | Path | None = None,
+    session: requests.Session | None = None,
 ) -> TractLookupResult:
     """Perform an on-demand coordinate-to-tract lookup with an explicit Unverified Mode gate."""
     if not enabled or is_lookup_disabled_by_env():
@@ -285,7 +285,7 @@ def calculate_section_30c_credit(
     gross_capex: float,
     ports: int,
     pwa_met: bool,
-    lookup_result: Optional[TractLookupResult],
+    lookup_result: TractLookupResult | None,
 ) -> tuple[float, str, bool]:
     """Compute statutory IRS Section 30C tax credit, blocking deductions in Unverified Mode.
 
@@ -304,7 +304,7 @@ def calculate_section_30c_credit(
     return 0.0, "$0 (Ineligible Tract)", False
 
 
-def format_j40_status(lookup_result: Optional[TractLookupResult]) -> str:
+def format_j40_status(lookup_result: TractLookupResult | None) -> str:
     """Format verified or unverified Justice40 Disadvantaged Community status."""
     if lookup_result is None or not lookup_result.verified or lookup_result.unverified_mode:
         return "Unverified"
@@ -313,7 +313,7 @@ def format_j40_status(lookup_result: Optional[TractLookupResult]) -> str:
     return "No (Not CEJST v1.0 DAC)"
 
 
-def format_30c_status(lookup_result: Optional[TractLookupResult]) -> str:
+def format_30c_status(lookup_result: TractLookupResult | None) -> str:
     """Format verified or unverified IRS Section 30C tract eligibility status."""
     if lookup_result is None or not lookup_result.verified or lookup_result.unverified_mode:
         return "Unverified"

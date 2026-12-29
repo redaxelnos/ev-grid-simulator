@@ -1,7 +1,12 @@
 import logging
 import os
+from pathlib import Path
 import sys
 import warnings
+
+_SHARED_PKG_DIR = Path(__file__).resolve().parent / "packages" / "ev-grid-shared"
+if _SHARED_PKG_DIR.is_dir() and str(_SHARED_PKG_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_PKG_DIR))
 
 import geopandas as gpd
 import numpy as np

@@ -16,29 +16,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt pytest
 
-      - name: Validate and refresh Parquet datasets
+      - name: Fetch PennDOT traffic geometries and update data_manifest.json
+        run: |
+          python scripts/refresh_datasets.py
+
+      - name: Validate and refresh NREL DCFC chargers and data_manifest.json
         env:
           NREL_API_KEY: ${{ secrets.NREL_API_KEY }}
         run: |
           python scripts/refresh_data.py
 
+      - name: Validate datasets and test loaders
+        run: |
+          python -m pytest -v
+
       - name: Open Pull Request for dataset and manifest updates
         uses: peter-evans/create-pull-request@v7
         with:
-          commit-message: "chore(data): refresh Parquet datasets and data_manifest.json"
+          commit-message: "chore(data): refresh PennDOT traffic, NREL chargers, and data_manifest.json"
           branch: "automated/data-refresh"
           title: "chore(data): scheduled Parquet dataset and manifest refresh"
           body: |
-            Automated weekly validation and optional NREL DCFC refresh for `ev-grid-simulator` Parquet datasets.
+            Automated scheduled refresh of PennDOT roadway traffic (`dlc_traffic.parquet`), optional NREL DCFC chargers (`chargers.parquet`), and `data_manifest.json`.
             Review `data_manifest.json` and any updated `.parquet` files before merging.
           delete-branch: true

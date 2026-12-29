@@ -153,23 +153,29 @@ def main() -> int:
         ) as exc:
             print(f"Warning: NREL refresh skipped due to error: {exc}", file=sys.stderr)
 
-    entries = []
     for spec in DATASET_SPECS:
-        entry = validate_parquet(spec)
-        if spec["file"] == "chargers.parquet":
-            entry["upstream_refreshed"] = refreshed_nrel
-        entries.append(entry)
+        validate_parquet(spec)
 
-    manifest = {
-        "repository": "redaxelnos/ev-grid-simulator",
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "datasets_validated": len(entries),
-        "datasets": entries,
-    }
+    from scripts.refresh_datasets import build_manifest
 
     manifest_path = REPO_ROOT / "data_manifest.json"
+    existing_manifest = None
+    if manifest_path.exists():
+        try:
+            loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("datasets"), dict):
+                existing_manifest = loaded
+        except (OSError, json.JSONDecodeError):
+            existing_manifest = None
+
+    refreshed_datasets = {"chargers"} if refreshed_nrel else set()
+    manifest = build_manifest(
+        output_dir=REPO_ROOT,
+        refreshed_datasets=refreshed_datasets,
+        existing_manifest=existing_manifest,
+    )
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"Validated {len(entries)} Parquet datasets and wrote {manifest_path}")
+    print(f"Validated {len(DATASET_SPECS)} Parquet datasets and wrote {manifest_path}")
     return 0
 
 

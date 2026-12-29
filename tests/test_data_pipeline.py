@@ -685,3 +685,26 @@ def test_filtered_nrel_request_reduces_payload_with_identical_output_rows(
     filtered_rows = _run_load(filtered_payload)
     pd.testing.assert_frame_equal(filtered_rows, unfiltered_rows)
     assert len(filtered_rows) == len(bundled_chargers)
+
+
+def test_refresh_data_main_writes_dict_manifest_compatible_with_load_manifest(
+    monkeypatch, tmp_path: Path
+):
+    for spec in refresh_data.DATASET_SPECS:
+        src = REPO_ROOT / spec["file"]
+        (tmp_path / spec["file"]).write_bytes(src.read_bytes())
+
+    monkeypatch.setattr(refresh_data, "REPO_ROOT", tmp_path)
+    monkeypatch.delenv("NREL_API_KEY", raising=False)
+
+    assert refresh_data.main() == 0
+
+    manifest = load_manifest(tmp_path / "data_manifest.json")
+    assert manifest["available"] is True
+    assert manifest["warning"] is None
+    assert isinstance(manifest["datasets"], dict)
+    expected_keys = {"traffic", "hud_muds", "chargers", "gas_stations", "county_boundaries"}
+    assert expected_keys.issubset(manifest["datasets"].keys())
+    for key in expected_keys:
+        assert manifest["datasets"][key]["exists"] is True
+        assert manifest["datasets"][key]["row_count"] > 0

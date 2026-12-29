@@ -89,6 +89,8 @@ jobs:
               stripped = line.strip()
               if not stripped or stripped.startswith('#'):
                   continue
+              if stripped.startswith(('packages/', './packages/')) and Path(stripped).is_dir():
+                  continue
               assert '==' in stripped, f'Line {i} is not exact-pinned: {line}'
           print('requirements.txt format verified (LF + exact == pins)')
           "

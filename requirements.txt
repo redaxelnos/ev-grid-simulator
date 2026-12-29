@@ -122,3 +122,4 @@ watchdog==7.1.1
     # via streamlit
 websockets==17.4
     # via streamlit
+./packages/ev-grid-shared

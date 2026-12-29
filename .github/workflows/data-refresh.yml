@@ -20,17 +20,37 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install --no-deps -e ./packages/ev-grid-shared
+          pip install pytest
 
-      - name: Validate and refresh Parquet datasets
+      - name: Refresh PennDOT traffic, optional NREL DCFC, and data_manifest.json
         env:
           NREL_API_KEY: ${{ secrets.NREL_API_KEY }}
         run: |
-          python scripts/refresh_data.py
+          python scripts/refresh_datasets.py
+
+      - name: Validate data_manifest.json and run test suite
+        run: |
+          python -c "
+          import json
+          from pathlib import Path
+          from data_loader import load_manifest
+
+          raw = json.loads(Path('data_manifest.json').read_text(encoding='utf-8'))
+          assert isinstance(raw.get('datasets'), dict), 'datasets must be a dict'
+          expected = {'traffic', 'hud_muds', 'chargers', 'gas_stations', 'county_boundaries'}
+          assert expected.issubset(raw['datasets'].keys()), 'Missing dataset keys in manifest'
+          manifest = load_manifest('data_manifest.json')
+          assert manifest['available'] is True, f'load_manifest failed: {manifest.get(\"warning\")}'
+          "
+          pytest -v tests/
 
       - name: Open Pull Request for dataset and manifest updates
         uses: peter-evans/create-pull-request@v7
@@ -39,6 +59,6 @@ jobs:
           branch: "automated/data-refresh"
           title: "chore(data): scheduled Parquet dataset and manifest refresh"
           body: |
-            Automated weekly validation and optional NREL DCFC refresh for `ev-grid-simulator` Parquet datasets.
+            Automated weekly PennDOT traffic, optional NREL DCFC, and `data_manifest.json` refresh for `ev-grid-simulator`.
             Review `data_manifest.json` and any updated `.parquet` files before merging.
           delete-branch: true

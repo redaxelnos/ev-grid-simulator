@@ -157,3 +157,94 @@ def test_build_accessible_table_html_handles_empty_dataframe():
     )
     assert "<caption>Empty Table</caption>" in markup
     assert "No sites found." in markup
+
+
+def test_a11y_helpers_has_single_inject_and_heading_definitions():
+    helper_source = (REPO_ROOT / "a11y_helpers.py").read_text(encoding="utf-8")
+    tree = ast.parse(helper_source)
+    func_names = [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
+    assert func_names.count("inject_a11y_styles") == 1
+    assert func_names.count("render_heading") == 1
+
+    for theme in ("dark", "light"):
+        fake_st = MagicMock()
+        orig_st = a11y_helpers.st
+        try:
+            a11y_helpers.st = fake_st
+            a11y_helpers.inject_a11y_styles(theme=theme)
+        finally:
+            a11y_helpers.st = orig_st
+        css = fake_st.markdown.call_args.args[0]
+        assert ".a11y-sr-only" in css
+        assert ".a11y-h-compact" in css
+
+
+def test_render_accessible_chart_renders_chart_summary_and_table():
+    df = pd.DataFrame(
+        {"Score": [92.5, 81.0]},
+        index=pd.Index(["Site A", "Site B"], name="Site"),
+    )
+    rendered_charts = []
+    summaries = []
+    tables = []
+
+    orig_summary = a11y_helpers.render_viz_summary
+    orig_table = a11y_helpers.render_accessible_table
+    try:
+        a11y_helpers.render_viz_summary = lambda title, summary, **kw: summaries.append(
+            (title, summary, kw)
+        )
+        a11y_helpers.render_accessible_table = lambda data, **kw: tables.append((data.copy(), kw))
+        a11y_helpers.render_accessible_chart(
+            lambda: rendered_charts.append(df.copy()),
+            df,
+            title="Shortlist Chart",
+            summary_text="Top site is Site A.",
+            table_caption="Shortlist Data",
+            key_prefix="ev_chart",
+            expander_label=None,
+        )
+    finally:
+        a11y_helpers.render_viz_summary = orig_summary
+        a11y_helpers.render_accessible_table = orig_table
+
+    assert len(rendered_charts) == 1
+    assert len(summaries) == 1
+    assert len(tables) == 1
+    assert "Site" in tables[0][0].columns
+
+
+def test_queue_and_flush_live_announcement_across_rerun():
+    fake_state = {}
+    fake_placeholder = MagicMock()
+    fake_container = MagicMock()
+    fake_container.empty.return_value = fake_placeholder
+
+    orig_st = a11y_helpers.st
+    try:
+        a11y_helpers.st = MagicMock(session_state=fake_state)
+        a11y_helpers.queue_live_announcement("ev_pending_alert", "Feeder overload warning.")
+        region = a11y_helpers.mount_live_region(
+            "ev-alert-status", politeness="assertive", container=fake_container
+        )
+        flushed = a11y_helpers.flush_live_announcement(region, "ev_pending_alert")
+        assert flushed == "Feeder overload warning."
+        assert "ev_pending_alert" not in fake_state
+        rendered = fake_placeholder.markdown.call_args.args[0]
+        assert 'role="alert"' in rendered
+        assert "Feeder overload warning." in rendered
+    finally:
+        a11y_helpers.st = orig_st
+
+
+def test_grid_simulator_ranked_shortlist_headings_emojis_and_alerts():
+    source = (REPO_ROOT / "grid_simulator.py").read_text(encoding="utf-8")
+    assert "ranked_candidate_df" in source
+    assert '"rank": "Rank"' in source
+    assert '"suitability_score": "Suitability Score"' in source
+    assert "**Active Simulation Controls:**" not in source
+    assert "**Utilization & 5-Year Payback Estimator**" not in source
+    assert "decorative_icon('🟢')" in source
+    assert "decorative_icon('🟡')" in source
+    assert "decorative_icon('🔴')" in source
+    assert "alert_live_region.announce(" in source

@@ -239,6 +239,32 @@ def mount_live_region(
     )
 
 
+def queue_live_announcement(state_key: str, message: str) -> None:
+    """Persist a pending status/alert message in st.session_state across st.rerun()."""
+    normalized = " ".join(str(message).split())
+    if normalized:
+        st.session_state[state_key] = normalized
+
+
+def flush_live_announcement(
+    region: LiveRegion,
+    state_key: str,
+    default_message: str | None = None,
+) -> str:
+    """Flush a queued st.session_state announcement into a mounted LiveRegion."""
+    pending = st.session_state.pop(state_key, None)
+    if pending:
+        region.announce(str(pending))
+        return region.last_message
+    if default_message is not None:
+        if default_message:
+            region.announce(default_message)
+        else:
+            region.clear()
+        return region.last_message
+    return region.last_message
+
+
 def get_a11y_css(theme: str = "dark") -> str:
     """Return CSS for semantic headings, sr-only live regions, visualization summaries, and companion tables."""
     if theme == "light":
@@ -529,3 +555,57 @@ def render_accessible_table(
         ),
         unsafe_allow_html=True,
     )
+
+
+def render_accessible_chart(
+    chart_fn: Callable[[], Any],
+    df: pd.DataFrame,
+    title: str,
+    summary_text: str,
+    table_caption: str | None = None,
+    columns: Sequence[str] | None = None,
+    column_labels: Mapping[str, str] | None = None,
+    formatters: Mapping[str, Callable[[Any], str]] | None = None,
+    page_size: int = 15,
+    key_prefix: str = "a11y_chart",
+    region_label: str | None = None,
+    empty_message: str = "No chart data available.",
+    expander_label: str | None = None,
+    expander_expanded: bool = False,
+) -> Any:
+    """Render a chart paired with a text summary and semantic HTML companion table (WCAG 1.1.1 G95/G74/G92)."""
+    chart_result = chart_fn()
+    render_viz_summary(title, summary_text, region_label=region_label or title)
+
+    table_df = df
+    if df is not None and not df.empty and df.index.name is not None:
+        if columns is None or (df.index.name in columns and df.index.name not in df.columns):
+            table_df = df.reset_index()
+
+    resolved_caption = table_caption or f"{title} — Data Table"
+    if expander_label:
+        with st.expander(expander_label, expanded=expander_expanded):
+            render_accessible_table(
+                table_df,
+                caption=resolved_caption,
+                columns=columns,
+                column_labels=column_labels,
+                formatters=formatters,
+                page_size=page_size,
+                key_prefix=key_prefix,
+                empty_message=empty_message,
+                region_label=resolved_caption,
+            )
+    else:
+        render_accessible_table(
+            table_df,
+            caption=resolved_caption,
+            columns=columns,
+            column_labels=column_labels,
+            formatters=formatters,
+            page_size=page_size,
+            key_prefix=key_prefix,
+            empty_message=empty_message,
+            region_label=resolved_caption,
+        )
+    return chart_result

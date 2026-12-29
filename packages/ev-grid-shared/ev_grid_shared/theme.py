@@ -14,7 +14,9 @@ THEME_TOKENS: dict[str, str] = {
     "text_primary": "#c9d1d9",
     "text_muted": "#8b949e",
     "text_bright": "#ffffff",
-    "metric_value": "#00ff88",
+    "metric_value": "#f0f6fc",
+    "metric_alert": "#ff7b72",
+    "metric_warning": "#f5a623",
     "accent_primary": "#58a6ff",
     "accent_soft": "#a5d6ff",
     "border_subtle": "#30363d",
@@ -69,6 +71,8 @@ def get_accessible_css(
         --grid-text-muted: {t["text_muted"]};
         --grid-text-bright: {t["text_bright"]};
         --grid-metric-value: {t["metric_value"]};
+        --grid-metric-alert: {t["metric_alert"]};
+        --grid-metric-warning: {t["metric_warning"]};
         --grid-accent-primary: {t["accent_primary"]};
         --grid-accent-soft: {t["accent_soft"]};
         --grid-border: {t["border_subtle"]};
@@ -80,14 +84,24 @@ def get_accessible_css(
 {stapp_css}
     [data-testid="stMetricValue"],
     [data-testid="stMetricValue"] > div {{
-        font-family: 'Consolas', monospace;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        font-variant-numeric: tabular-nums;
         font-size: 1.75rem;
         line-height: 1.25;
         color: var(--grid-metric-value);
-        text-shadow: 0 0 0.5rem rgba(0, 255, 136, 0.3);
         white-space: normal;
         overflow: visible;
         overflow-wrap: anywhere;
+    }}
+
+    .st-key-critical_kpi_alert [data-testid="stMetricValue"],
+    .st-key-critical_kpi_alert [data-testid="stMetricValue"] > div {{
+        color: var(--grid-metric-alert);
+    }}
+
+    .st-key-critical_kpi_alert [data-testid="stMetric"] {{
+        border-left: 3px solid var(--grid-metric-warning);
+        padding-left: 0.75rem;
     }}
 
     [data-testid="stMetricLabel"],
@@ -154,8 +168,8 @@ def get_pydeck_tooltip_style() -> dict[str, str]:
         "color": THEME_TOKENS["text_bright"],
         "backgroundColor": THEME_TOKENS["bg_primary"],
         "border": f"1px solid {THEME_TOKENS['border_subtle']}",
-        "fontFamily": "Consolas, monospace",
-        "fontSize": "0.75rem",
+        "fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+        "fontSize": "0.875rem",
         "lineHeight": "1.4",
         "padding": "0.5rem 0.75rem",
     }

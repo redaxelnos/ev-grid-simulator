@@ -201,7 +201,14 @@ def test_build_pydeck_layers_respects_visibility_flags():
 
 def test_individual_layer_builders():
     df = pd.DataFrame([{"x": 1}])
-    assert build_transmission_layer(df).id == "transmission_lines_layer"
+    trans_layer = build_transmission_layer(df)
+    assert trans_layer.id == "transmission_lines_layer"
+    trans_cfg = json.loads(trans_layer.to_json())
+    assert "pixels" in str(trans_cfg["widthUnits"])
+    assert trans_cfg["widthMaxPixels"] == 8
+    assert trans_cfg["jointRounded"] is True
+    assert trans_cfg["capRounded"] is True
+
     assert build_kinetic_arcs_layer(df).id == "kinetic_arcs"
     assert build_candidate_sites_layer(df).id == "candidate_sites"
     halo, core = build_charger_layers(df)

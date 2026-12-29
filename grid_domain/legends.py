@@ -90,7 +90,7 @@ def build_map_legend_html(is_stress_mode: bool, show_arcs: bool = True) -> str:
         )
 
     return f"""
-<div role="region" aria-label="Map Legend" style="background:#161b22;border:1px solid #30363d;border-radius:0.5rem;padding:0.75rem 1rem;margin-bottom:0.65rem;color:#f0f6fc;font-size:0.8125rem;line-height:1.4;">
+<div role="region" aria-label="Map Legend" style="background:#161b22;border:1px solid #6e7681;border-radius:0.5rem;padding:0.75rem 1rem;margin-bottom:0.65rem;color:#f0f6fc;font-size:0.8125rem;line-height:1.4;">
   <div style="font-weight:700;margin-bottom:0.5rem;letter-spacing:0.02em;">Map Legend — Status Tiers, Active Fast-Charging Hubs &amp; Transmission Voltages</div>
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:0.875rem;">
     <div>

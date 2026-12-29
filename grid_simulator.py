@@ -1036,7 +1036,7 @@ if is_composite_mode:
                     [
                         "Stress Unavailable (Transmission Offline)",
                         [139, 148, 158, 210],
-                        [139, 148, 158, 150],
+                        [139, 148, 158, 230],
                     ]
                 )
             if score >= 80.0 or trans > 2.0:
@@ -1094,7 +1094,7 @@ else:
                     [
                         "Deficit Unavailable (Chargers Offline)",
                         [139, 148, 158, 210],
-                        [139, 148, 158, 150],
+                        [139, 148, 158, 230],
                     ]
                 )
             if dist >= 2.0:
@@ -1378,97 +1378,11 @@ view_state = pdk.ViewState(
     bearing=camera_bearing,
 )
 
-tooltip = {
-    "html": (
-        "<b>{site_title}</b><br/>"
-        'Census Tract GEOID: <code style="font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;">{tract_geoid}</code><br/>'
-        "Justice40 DAC: <b>{j40_status}</b><br/>"
-        "IRS Section 30C: <b>{section_30c_status}</b><br/>"
-        "Basis: {qualification_basis}<br/>"
-        "Vintage: {dataset_vintage}<br/>"
-        "<i>Click or use the Site Selector below to load Empirical Site Dossier</i>"
-    ),
-    "style": get_pydeck_tooltip_style(),
-}
-
 r = pdk.Deck(
     map_style="dark",
     layers=layers,
     initial_view_state=view_state,
-    tooltip=tooltip,
-
-map_lat, map_lon, map_zoom = render_map_navigation_controls(
-    key_prefix="ev_grid_map_view",
-    default_lat=default_lat,
-    default_lon=default_lon,
-    default_zoom=default_zoom,
-    min_zoom=4.0,
-    max_zoom=16.0,
-    zoom_step=1.0,
-    label="3D Telemetry Map Navigation (Keyboard & Single-Pointer)",
-)
-
-view_state = pdk.ViewState(
-    latitude=map_lat,
-    longitude=map_lon,
-    zoom=map_zoom,
-    pitch=camera_pitch,
-    bearing=camera_bearing,
-)
-
-tooltip = {
-    "html": (
-        "<b>{site_title}</b><br/>"
-        "Census Tract GEOID: <code>{tract_geoid}</code><br/>"
-        "Justice40 DAC: <b>{j40_status}</b><br/>"
-        "IRS Section 30C: <b>{section_30c_status}</b><br/>"
-        "Basis: {qualification_basis}<br/>"
-        "Vintage: {dataset_vintage}<br/>"
-        "<i>Click or use the Site Selector below to load Empirical Site Dossier</i>"
-    ),
-    "style": get_pydeck_tooltip_style(),
-}
-
-r = pdk.Deck(
-    map_style="dark",
-    layers=layers,
-    initial_view_state=view_state,
-    tooltip=tooltip,
-)
-
-# Explicit On-Screen Map Legend (Color + Width / Height / Marker Type)
-if is_composite_mode:
-    site_legend_items = [
-        ("#FF6B9E", "Critical Transmission Constraint (Tall column; Make-Ready required)"),
-        ("#F5A623", "Moderate Upgrade Needed (Medium column)"),
-        ("#56B4E9", "Prime Interconnection (Short column)"),
-    ]
-else:
-    site_legend_items = [
-        ("#FF6B9E", "EV Desert (>= 2.0 mi -- Tall column)"),
-        ("#F5A623", "Moderate Gap (1.0-2.0 mi -- Medium column)"),
-        ("#56B4E9", "Well-Served (< 1.0 mi -- Short column)"),
-    ]
-
-
-tooltip = {
-    "html": (
-        "<b>{site_title}</b><br/>"
-        "Census Tract GEOID: <code>{tract_geoid}</code><br/>"
-        "Justice40 DAC: <b>{j40_status}</b><br/>"
-        "IRS Section 30C: <b>{section_30c_status}</b><br/>"
-        "Basis: {qualification_basis}<br/>"
-        "Vintage: {dataset_vintage}<br/>"
-        "<i>Click or use the Site Selector below to load Empirical Site Dossier</i>"
-    ),
-    "style": get_pydeck_tooltip_style(),
-}
-
-r = pdk.Deck(
-    map_style="dark",
-    layers=layers,
-    initial_view_state=view_state,
-    tooltip=tooltip,
+    tooltip=False,
 )
 
 # Explicit On-Screen Map Legend (Color + Width / Height / Marker Type)
@@ -1496,29 +1410,6 @@ site_legend_html = "".join(
 # Explicit On-Screen Map Legend (Color + Width / Height / Marker Type)
 st.markdown(
     build_map_legend_html(is_stress_mode=is_composite_mode, show_arcs=show_arcs),
-    f"""
-<div role="region" aria-label="Map Legend" style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px 16px;margin-bottom:10px;color:#f0f6fc;font-size:0.8125rem;">
-  <div style="font-weight:700;margin-bottom:8px;letter-spacing:0.4px;">Map Legend -- Encodings by Color, Line Width &amp; Marker Type</div>
-  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;">
-    <div>
-      <div style="font-weight:600;color:#c9d1d9;margin-bottom:4px;">Transmission Voltage Tiers (Line Width)</div>
-      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:30px;height:7px;background:#FF6B9E;border-radius:2px;flex-shrink:0;"></span><span>&gt;= 500 kV (thick line)</span></div>
-      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:30px;height:4.5px;background:#F5A623;border-radius:2px;flex-shrink:0;"></span><span>230-499 kV (medium line)</span></div>
-      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:30px;height:2.5px;background:#56B4E9;border-radius:2px;flex-shrink:0;"></span><span>&lt; 230 kV (thin line)</span></div>
-    </div>
-    <div>
-      <div style="font-weight:600;color:#c9d1d9;margin-bottom:4px;">Candidate Gas Station Sites (Column Height)</div>
-      {site_legend_html}
-    </div>
-    <div>
-      <div style="font-weight:600;color:#c9d1d9;margin-bottom:4px;">Active DCFC Hubs &amp; Deficit Arcs</div>
-      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:16px;height:16px;border:2.5px solid #56E39F;border-radius:50%;position:relative;flex-shrink:0;box-sizing:border-box;"><span style="display:block;width:6px;height:6px;background:#56E39F;border-radius:50%;margin:2.5px auto;"></span></span><span>Active DCFC Anchor Hub (flat core + stroked coverage ring)</span></div>
-      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:30px;height:3px;background:linear-gradient(90deg,#FF6B9E,#56E39F);border-radius:2px;flex-shrink:0;"></span><span>Charger Deficit Arc (candidate site to nearest active DCFC hub)</span></div>
-      <div style="display:flex;align-items:center;gap:8px;margin:4px 0;"><span style="display:inline-block;width:30px;height:3px;background:linear-gradient(90deg,#FF6B9E,#56E39F);border-radius:2px;flex-shrink:0;"></span><span>Nearest-Charger Connection Arc (candidate site to nearest active DCFC hub)</span></div>
-    </div>
-  </div>
-</div>
-""",
     unsafe_allow_html=True,
 )
 

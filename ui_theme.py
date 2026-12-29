@@ -1,22 +1,10 @@
 """Accessible dark-theme CSS tokens and helpers for EV Grid Command Terminal.
 
-Re-exports shared theme utilities from ``ev_grid_shared.theme`` to preserve
-backwards compatibility for local imports and tests.
+Provides WCAG 2.2 Level AA compliant color tokens (SC 1.4.3, SC 1.4.11),
+relative ``rem`` typography (SC 1.4.4), and explicit two-color
+``:focus-visible`` rings (SC 2.4.7, Techniques C40 and C45).
 """
 
-from ev_grid_shared.theme import (
-    THEME_TOKENS,
-    get_accessible_css,
-    get_pydeck_tooltip_style,
-    inject_accessible_theme,
-)
-
-__all__ = [
-    "THEME_TOKENS",
-    "get_accessible_css",
-    "get_pydeck_tooltip_style",
-    "inject_accessible_theme",
-]
 from __future__ import annotations
 
 # Verified WCAG 2.2 Level AA dark-surface color tokens.
@@ -29,8 +17,10 @@ from __future__ import annotations
 #   - metric_warning (#f5a623): 9.65:1 / 8.82:1 (passes G18 >= 4.5:1)
 #   - accent_primary (#58a6ff): 7.49:1 /  6.85:1 (passes G18 >= 4.5:1)
 #   - accent_soft (#a5d6ff):  12.31:1 / 11.25:1 (passes G18 >= 4.5:1)
+#   - border_subtle (#6e7681): 4.12:1 /  3.77:1 (passes SC 1.4.11 >= 3.0:1)
 #   - badge_fg (#58a6ff) on badge_bg (#1f2937): 5.81:1 (passes G18 >= 4.5:1)
 #   - focus_ring (#58a6ff) on focus_offset (#0d1117): 7.49:1 (passes C40 >= 3.0:1)
+#   - focus_ring_light (#1f6feb) on #ffffff: 4.63:1 (passes SC 1.4.11 >= 3.0:1)
 THEME_TOKENS: dict[str, str] = {
     "bg_primary": "#0d1117",
     "bg_secondary": "#161b22",
@@ -42,11 +32,12 @@ THEME_TOKENS: dict[str, str] = {
     "metric_warning": "#f5a623",
     "accent_primary": "#58a6ff",
     "accent_soft": "#a5d6ff",
-    "border_subtle": "#30363d",
+    "border_subtle": "#6e7681",
     "badge_bg": "#1f2937",
     "badge_fg": "#58a6ff",
     "focus_ring": "#58a6ff",
     "focus_offset": "#0d1117",
+    "focus_ring_light": "#1f6feb",
 }
 
 
@@ -96,6 +87,7 @@ def get_accessible_css(include_iso_badge: bool = False) -> str:
         --grid-badge-fg: {t["badge_fg"]};
         --grid-focus-ring: {t["focus_ring"]};
         --grid-focus-offset: {t["focus_offset"]};
+        --grid-focus-ring-light: {t["focus_ring_light"]};
     }}
 
     [data-testid="stMetricValue"],
@@ -138,7 +130,7 @@ def get_accessible_css(include_iso_badge: bool = False) -> str:
         margin: 0.5rem 0;
     }}
 {badge_css}
-    /* WCAG 2.2 SC 2.4.7 Focus Visible (Techniques C45 + C40 two-color ring) */
+    /* WCAG 2.2 SC 2.4.7 & SC 1.4.11 Focus Visible (Techniques C45 + C40 two-color ring, prevents F78) */
     button:focus-visible,
     [role="button"]:focus-visible,
     a:focus-visible,
@@ -155,8 +147,29 @@ def get_accessible_css(include_iso_badge: bool = False) -> str:
     [tabindex]:focus-visible {{
         outline: 2px solid var(--grid-focus-ring) !important;
         outline-offset: 2px !important;
-        box-shadow: 0 0 0 4px var(--grid-focus-offset) !important;
+        box-shadow: 0 0 0 2px var(--grid-focus-offset), 0 0 0 4px var(--grid-focus-ring) !important;
         border-radius: 0.25rem;
+    }}
+
+    @media (prefers-color-scheme: light) {{
+        button:focus-visible,
+        [role="button"]:focus-visible,
+        a:focus-visible,
+        input:focus-visible,
+        textarea:focus-visible,
+        select:focus-visible,
+        [role="combobox"]:focus-visible,
+        [role="slider"]:focus-visible,
+        [data-testid="stExpander"] summary:focus-visible,
+        [data-testid="stCheckbox"] label:has(input:focus-visible),
+        [data-testid="stRadio"] label:has(input:focus-visible),
+        div[data-baseweb="select"]:has(:focus-visible),
+        div[data-baseweb="input"]:has(:focus-visible),
+        [tabindex]:focus-visible {{
+            outline: 2px solid var(--grid-focus-ring-light) !important;
+            outline-offset: 2px !important;
+            box-shadow: 0 0 0 2px var(--grid-focus-offset), 0 0 0 4px var(--grid-focus-ring-light) !important;
+        }}
     }}
 </style>
 """

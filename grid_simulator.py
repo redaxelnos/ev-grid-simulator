@@ -23,7 +23,6 @@ from ev_grid_shared import (
     inject_accessible_theme,
     parse_map_selection,
 )
-from shapely import wkt
 
 from a11y_controls import (
     render_map_navigation_controls,
@@ -266,39 +265,6 @@ def _load_hud_muds(parquet_path: str = "dlc_hud_muds.parquet") -> tuple[gpd.GeoD
         )
     return gpd.GeoDataFrame(), str(
         status.get("detail", status.get("message", "HUD MUD dataset unavailable"))
-    )
-
-
-def _load_traffic(
-    parquet_path: str = "dlc_traffic.parquet",
-    csv_path: str = "dlc_traffic.csv",
-) -> tuple[gpd.GeoDataFrame, str]:
-    """Load PennDOT traffic GeoParquet when geometry is present, else fall back to CSV."""
-    traffic_gdf, status = load_traffic(parquet_path)
-    if not traffic_gdf.empty:
-        return traffic_gdf, str(
-            status.get(
-                "detail",
-                status.get("message", f"Loaded {len(traffic_gdf)} PennDOT roadway segments"),
-            )
-        )
-    try:
-        traffic_df = pd.read_csv(csv_path)
-        if "geometry" in traffic_df.columns:
-            traffic_gdf = gpd.GeoDataFrame(
-                traffic_df,
-                geometry=traffic_df["geometry"].apply(wkt.loads),
-                crs="EPSG:4326",
-            )
-            if not traffic_gdf.empty:
-                return (
-                    traffic_gdf,
-                    f"Loaded {len(traffic_gdf)} PennDOT roadway segments from {csv_path}",
-                )
-    except (OSError, ValueError, KeyError, RuntimeError):
-        logger.debug("CSV traffic fallback unavailable for %s", csv_path)
-    return gpd.GeoDataFrame(), str(
-        status.get("detail", status.get("message", f"Traffic geometry unavailable in {parquet_path}"))
     )
 
 

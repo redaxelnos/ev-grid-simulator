@@ -1,12 +1,9 @@
+import importlib
 import logging
 import os
-from pathlib import Path
 import sys
 import warnings
-
-_SHARED_PKG_DIR = Path(__file__).resolve().parent / "packages" / "ev-grid-shared"
-if _SHARED_PKG_DIR.is_dir() and str(_SHARED_PKG_DIR) not in sys.path:
-    sys.path.insert(0, str(_SHARED_PKG_DIR))
+from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
@@ -15,14 +12,6 @@ import psycopg2
 import pydeck as pdk
 import requests
 import streamlit as st
-from ev_grid_shared import (
-    build_pydeck_layers,
-    calculate_capex,
-    extract_transmission_paths,
-    get_pydeck_tooltip_style,
-    inject_accessible_theme,
-    parse_map_selection,
-)
 from shapely import wkt
 
 from a11y_controls import (
@@ -66,6 +55,18 @@ from tract_eligibility import (
     calculate_section_30c_credit,
     load_tract_dataset,
 )
+
+_SHARED_PKG_DIR = Path(__file__).resolve().parent / "packages" / "ev-grid-shared"
+if _SHARED_PKG_DIR.is_dir() and str(_SHARED_PKG_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_PKG_DIR))
+
+_ev_grid_shared = importlib.import_module("ev_grid_shared")
+build_pydeck_layers = _ev_grid_shared.build_pydeck_layers
+calculate_capex = _ev_grid_shared.calculate_capex
+extract_transmission_paths = _ev_grid_shared.extract_transmission_paths
+get_pydeck_tooltip_style = _ev_grid_shared.get_pydeck_tooltip_style
+inject_accessible_theme = _ev_grid_shared.inject_accessible_theme
+parse_map_selection = _ev_grid_shared.parse_map_selection
 
 logger = logging.getLogger(__name__)
 if not logger.handlers:

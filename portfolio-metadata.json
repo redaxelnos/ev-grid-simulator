@@ -1,0 +1,14 @@
+{
+  "description": "Interactive 3D Streamlit, PyDeck, and GeoPandas EV DC fast-charging deficit and transmission stress simulator for the Duquesne Light Company footprint.",
+  "topics": [
+    "python",
+    "streamlit",
+    "pydeck",
+    "geopandas",
+    "ev-charging",
+    "energy-grid"
+  ],
+  "homepage_url": "",
+  "entrypoint": "grid_simulator.py",
+  "live_demo_status": "pending_deployment"
+}

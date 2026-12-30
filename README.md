@@ -18,7 +18,7 @@ An interactive **Streamlit + PyDeck + GeoPandas** 3D geospatial analytics termin
 
 ## Live Demo
 
-Deploy directly via [Streamlit Community Cloud](https://streamlit.io/cloud) using `grid_simulator.py` as the entrypoint and configuring the required secrets below. Once a verified public deployment URL is available, link it here and set it as the repository's GitHub `Website` (`homepageUrl`) field.
+> **Status:** `pending_deployment` (see [`portfolio-metadata.json`](portfolio-metadata.json)). A verified public deployment URL has not yet been linked. Deploy directly via [Streamlit Community Cloud](https://streamlit.io/cloud) using `grid_simulator.py` as the entrypoint and configuring the required secrets below. Once a public deployment URL is confirmed live, update `homepage_url` and `live_demo_status` in `portfolio-metadata.json`, link it here, and run `python scripts/sync_github_metadata.py`.
 
 ## Repository Contents
 
@@ -34,6 +34,9 @@ Deploy directly via [Streamlit Community Cloud](https://streamlit.io/cloud) usin
 | `dlc_hud_muds.parquet` | Static GeoParquet of HUD Multi-Unit Dwelling (`TOTAL_UNIT_COUNT`) point locations. |
 | `scripts/refresh_datasets.py` | Unified PennDOT traffic, optional NREL DCFC, and `data_manifest.json` refresh pipeline. |
 | `data_manifest.json` | Verified dataset schemas, record counts, and refresh timestamps. |
+| `portfolio-metadata.json` | Standardized GitHub repository metadata manifest (`description`, `topics`, `homepage_url`, `entrypoint`, `live_demo_status`). |
+| `scripts/validate_readme_and_metadata.py` | Zero-dependency CI validator checking README structure and `portfolio-metadata.json`. |
+| `scripts/sync_github_metadata.py` | Manual-dispatch script syncing `portfolio-metadata.json` to GitHub repository settings. |
 | `LICENSE` | MIT License. |
 
 ## Local Setup & Running

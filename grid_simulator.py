@@ -1,12 +1,9 @@
+import importlib
 import logging
 import os
-from pathlib import Path
 import sys
 import warnings
-
-_SHARED_PKG_DIR = Path(__file__).resolve().parent / "packages" / "ev-grid-shared"
-if _SHARED_PKG_DIR.is_dir() and str(_SHARED_PKG_DIR) not in sys.path:
-    sys.path.insert(0, str(_SHARED_PKG_DIR))
+from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
@@ -15,14 +12,6 @@ import psycopg2
 import pydeck as pdk
 import requests
 import streamlit as st
-from ev_grid_shared import (
-    build_pydeck_layers,
-    calculate_capex,
-    extract_transmission_paths,
-    get_pydeck_tooltip_style,
-    inject_accessible_theme,
-    parse_map_selection,
-)
 from shapely import wkt
 
 from a11y_controls import (
@@ -66,6 +55,18 @@ from tract_eligibility import (
     calculate_section_30c_credit,
     load_tract_dataset,
 )
+
+_SHARED_PKG_DIR = Path(__file__).resolve().parent / "packages" / "ev-grid-shared"
+if _SHARED_PKG_DIR.is_dir() and str(_SHARED_PKG_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_PKG_DIR))
+
+_ev_grid_shared = importlib.import_module("ev_grid_shared")
+build_pydeck_layers = _ev_grid_shared.build_pydeck_layers
+calculate_capex = _ev_grid_shared.calculate_capex
+extract_transmission_paths = _ev_grid_shared.extract_transmission_paths
+get_pydeck_tooltip_style = _ev_grid_shared.get_pydeck_tooltip_style
+inject_accessible_theme = _ev_grid_shared.inject_accessible_theme
+parse_map_selection = _ev_grid_shared.parse_map_selection
 
 logger = logging.getLogger(__name__)
 if not logger.handlers:
@@ -298,7 +299,9 @@ def _load_traffic(
     except (OSError, ValueError, KeyError, RuntimeError):
         logger.debug("CSV traffic fallback unavailable for %s", csv_path)
     return gpd.GeoDataFrame(), str(
-        status.get("detail", status.get("message", f"Traffic geometry unavailable in {parquet_path}"))
+        status.get(
+            "detail", status.get("message", f"Traffic geometry unavailable in {parquet_path}")
+        )
     )
 
 
@@ -351,7 +354,7 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
     )
     db_url = _get_secret("DATABASE_URL")
     if not db_url:
-        logger.warning("Transmission query skipped: DATABASE_URL is not configured")
+        logger.warning("Supabase transmission query failed: database URL not configured")
         return DataEnvelope(
             status=DataStatus.UNAVAILABLE,
             data=(empty_gdf, empty_df),
@@ -427,7 +430,7 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
             warning=empty_msg,
         )
     except (psycopg2.Error, OSError, RuntimeError, ValueError, TypeError):
-        logger.warning("Transmission database query failed", exc_info=True)
+        logger.warning("Supabase transmission query failed", exc_info=True)
         return DataEnvelope(
             status=DataStatus.UNAVAILABLE,
             data=(empty_gdf, empty_df),
@@ -442,7 +445,7 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
         )
 
 
-@st.cache_data(ttl=CACHE_TTL_SECONDS)
+@st.cache_data(ttl=3600)
 def load_data():
     manifest = load_manifest("data_manifest.json")
     provenance = {
@@ -759,12 +762,8 @@ traffic_prov = provenance.get(
 hud_prov = provenance.get(
     "hud_muds", _default_unavailable_status("HUD Multi-Unit Dwelling Properties")
 )
-chargers_prov = provenance.get(
-    "chargers", _default_unavailable_status("NREL AFDC DCFC Network")
-)
-trans_prov = provenance.get(
-    "transmission", _default_unavailable_status(TRANSMISSION_SOURCE_NAME)
-)
+chargers_prov = provenance.get("chargers", _default_unavailable_status("NREL AFDC DCFC Network"))
+trans_prov = provenance.get("transmission", _default_unavailable_status(TRANSMISSION_SOURCE_NAME))
 manifest_meta = provenance.get("manifest", {})
 
 traffic_unavailable = _is_source_unavailable(traffic_prov)
@@ -1003,7 +1002,7 @@ col4.metric("IRS 30C Eligible Sites", f"{irs_30c_eligible_count:,}")
 
 if traffic_unavailable or avg_aadt_val is None:
     col5.metric(
-        "Avg PennDOT Average Annual Daily Traffic (AADT)",
+        "Avg PennDOT Average Annual Daily Traffic",
         "Unavailable",
         delta="Traffic data unavailable",
         delta_color="off",
@@ -1015,7 +1014,7 @@ else:
         else traffic_prov.get("label", "PennDOT Empirical")
     )
     col5.metric(
-        "Avg PennDOT Average Annual Daily Traffic (AADT)",
+        "Avg PennDOT Average Annual Daily Traffic",
         f"{avg_aadt_val:,}",
         delta=aadt_delta,
         delta_color="off",
@@ -1592,12 +1591,21 @@ if selected_site:
         if site_type == "candidate":
             ports = st.number_input("Active Ports", min_value=2, max_value=20, value=4, step=2)
             power = st.selectbox("Power per Port", ["150kW", "350kW"])
+            assume_30c_scenario = st.checkbox(
+                "Assume Section 30C Eligible Tract (Manual Scenario — Verify Externally)",
+                value=False,
+                help=(
+                    "Defaults to off ($0 credit). Enable only to model a hypothetical Section 30C "
+                    "credit scenario after verifying tract eligibility externally via official "
+                    "IRS/ANL mapping tools."
+                ),
+            )
             pwa_met = st.checkbox(
                 "Prevailing Wage & Apprenticeship (PWA) Met?",
                 value=True,
                 help=(
-                    "Unlocks 30% planning credit rate vs. 6% base rate (subject to statutory "
-                    "per-item caps) for sites in verified IRS Section 30C eligible census tracts."
+                    "Unlocks 30% scenario credit rate vs 6% base rate when the manual "
+                    "Section 30C scenario toggle is enabled."
                 ),
             )
 
@@ -1622,34 +1630,48 @@ if selected_site:
             else:
                 mr_mult_label = f"{capex.make_ready_multiplier:.2f}x"
 
-            # Automatic IRS Section 30C planning estimate from verified census-tract join
-            is_30c_eligible = bool(selected_site.get("is_30c_eligible", False))
-            tract_verified = bool(selected_site.get("tract_verified", False))
+            # Section 30C Manual Scenario Estimate (defaults to $0 until explicitly enabled)
             tax_credit = calculate_section_30c_credit(
                 gross_capex=gross_capex,
                 ports=int(ports),
                 pwa_met=bool(pwa_met),
-                is_30c_eligible=is_30c_eligible,
-                tract_verified=tract_verified,
+                is_30c_eligible=bool(assume_30c_scenario),
+                tract_verified=bool(assume_30c_scenario),
             )
             net_capex = gross_capex - tax_credit
 
             st.markdown("---")
             st.markdown(f"**Make-Ready Multiplier:** `{mr_mult_label}`")
             st.markdown(f"**Gross CAPEX:** `${int(gross_capex):,}`")
-            st.markdown(
-                f"{decorative_icon('🏛️')} **Section 30C Credit (Planning Estimate):** "
-                f"`- ${int(tax_credit):,}`",
-                unsafe_allow_html=True,
-            )
-            st.markdown(
-                f"{decorative_icon('💰')} **Net Project CAPEX (Est.):** **`${int(net_capex):,}`**",
-                unsafe_allow_html=True,
-            )
-            if not tract_verified:
-                st.info("Census tract is unverified — Section 30C credit set to `$0`.")
-            elif not is_30c_eligible:
-                st.info("Site tract is not IRS Section 30C eligible — credit set to `$0`.")
+            if assume_30c_scenario:
+                st.markdown(
+                    f"{decorative_icon('🏛️')} **Section 30C Credit (Unverified Scenario Estimate):** "
+                    f"`- ${int(tax_credit):,}`",
+                    unsafe_allow_html=True,
+                )
+                st.markdown(
+                    f"{decorative_icon('💰')} **Net Project CAPEX (Unverified Scenario Estimate):** "
+                    f"**`${int(net_capex):,}`**",
+                    unsafe_allow_html=True,
+                )
+                st.warning(
+                    "Unverified Scenario Estimate: Credit is modeled from your manual toggle. "
+                    "Verify parcel census-tract eligibility externally via official IRS/ANL 30C "
+                    "mapping portals."
+                )
+            else:
+                st.markdown(
+                    f"{decorative_icon('🏛️')} **Section 30C Credit (Manual Scenario Off):** `- $0`",
+                    unsafe_allow_html=True,
+                )
+                st.markdown(
+                    f"{decorative_icon('💰')} **Net Project CAPEX:** **`${int(net_capex):,}`**",
+                    unsafe_allow_html=True,
+                )
+                st.info(
+                    "Section 30C credit defaults to $0. Verify census-tract eligibility externally "
+                    "before enabling the manual scenario toggle."
+                )
 
             if not stress_verified:
                 st.warning(
@@ -1657,8 +1679,8 @@ if selected_site:
                     "because transmission line telemetry is unavailable."
                 )
             st.caption(
-                "Planning estimate based on published IRS census-tract guidance "
-                "(IRS Notice 2024-20); does not constitute formal tax or legal advice."
+                "Manual scenario calculator only — does not determine statutory IRS Section 30C "
+                "eligibility or constitute formal tax or legal advice."
             )
 
             # Inline Utilization & 5-Year Payback Estimator

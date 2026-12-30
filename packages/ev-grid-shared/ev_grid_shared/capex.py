@@ -1,22 +1,39 @@
-"""Shared DCFC CAPEX estimation formulas."""
+"""Unified DCFC CAPEX and IRS Section 30C tax credit calculator."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ev_grid_shared.metrics import STRESS_CRITICAL_THRESHOLD, STRESS_MODERATE_THRESHOLD
+
+ARCHITECTURE_MODULAR = "Modular (ChargePoint / ABB / EVgo)"
+ARCHITECTURE_PREFAB = "Prefabricated Skid (Tesla PSU / NEVI)"
+ARCHITECTURES = [ARCHITECTURE_MODULAR, ARCHITECTURE_PREFAB]
+POWER_OPTIONS = ["150kW", "350kW"]
+
 
 @dataclass(frozen=True)
 class CapexBreakdown:
-    """Itemized CAPEX cost breakdown for a candidate EV charging installation."""
+    """Itemized CAPEX and IRS Section 30C breakdown for a candidate EV charging installation."""
 
+    ports: int
     power_kw: int
+    architecture: str
     total_mw: float
     hardware_cost: float
     civil_cost: float
     make_ready_base: float
     make_ready_multiplier: float
     make_ready_cost: float
-    total_capex: float
+    gross_capex: float
+    tax_credit: float
+    net_capex: float
+    credit_rate: float
+
+    @property
+    def total_capex(self) -> float:
+        """Backward-compatible alias for ``gross_capex``."""
+        return self.gross_capex
 
 
 def _parse_power_kw(power: int | float | str) -> int:
@@ -26,63 +43,112 @@ def _parse_power_kw(power: int | float | str) -> int:
     return int(power)
 
 
+def calculate_section_30c_credit(
+    gross_capex: float,
+    ports: int,
+    pwa_met: bool,
+    is_30c_eligible: bool,
+    tract_verified: bool = True,
+) -> float:
+    """Calculate statutory IRS Section 30C planning credit estimate.
+
+    Applies 30% with Prevailing Wage & Apprenticeship (PWA) or 6% base rate,
+    capped at $100,000 per port, strictly gated on verified eligible census tracts.
+    """
+    if not tract_verified or not is_30c_eligible or ports <= 0 or gross_capex <= 0:
+        return 0.0
+    credit_rate = 0.30 if pwa_met else 0.06
+    potential_credit = float(gross_capex) * credit_rate
+    max_allowable_credit = float(ports) * 100000.0
+    return float(min(potential_credit, max_allowable_credit))
+
+
 def calculate_capex(
     ports: int,
-    power: int | str,
-    *,
+    power: int | float | str | None = None,
     stress_score: float = 50.0,
-    prefabricated: bool = False,
-    high_stress_threshold: float = 80.0,
-    moderate_stress_threshold: float = 65.0,
+    architecture: str | None = None,
+    pwa_met: bool = True,
+    is_30c_eligible: bool = False,
+    tract_verified: bool = True,
+    *,
+    power_kw: int | float | str | None = None,
+    prefabricated: bool | None = None,
+    high_stress_threshold: float = STRESS_CRITICAL_THRESHOLD,
+    moderate_stress_threshold: float = STRESS_MODERATE_THRESHOLD,
 ) -> CapexBreakdown:
-    """Compute itemized DCFC hardware, civil/trenching, and make-ready CAPEX.
+    """Compute unified EV charging station CAPEX and IRS Section 30C planning estimate.
 
-    Parameters
-    ----------
-    ports:
-        Number of active DC fast-charging ports.
-    power:
-        Per-port power rating as an integer (e.g. ``150``, ``350``) or label
-        (e.g. ``"150kW"``, ``"350kW"``).
-    stress_score:
-        Composite grid stress score used to select the make-ready multiplier.
-    prefabricated:
-        If ``True``, applies prefabricated skid discounts (0.65x hardware,
-        0.40x civil).
-    high_stress_threshold:
-        Score threshold at or above which the 1.85x make-ready multiplier applies.
-    moderate_stress_threshold:
-        Score threshold at or above which the 1.35x make-ready multiplier applies.
+    Supports both legacy ``ev_grid_shared`` parameters (``power``, ``prefabricated``,
+    ``high_stress_threshold``, ``moderate_stress_threshold``) and ``grid_domain``
+    parameters (``power_kw``, ``architecture``, ``pwa_met``, ``is_30c_eligible``,
+    ``tract_verified``).
     """
-    kw_val = _parse_power_kw(power)
-    total_mw = (ports * kw_val) / 1000.0
+    raw_power = power_kw if power_kw is not None else power
+    if raw_power is None:
+        raise TypeError("calculate_capex() requires either 'power' or 'power_kw'")
 
-    hw_unit: float = 55000.0 if kw_val == 150 else 115000.0
-    if prefabricated:
+    ports_int = int(ports)
+    kw_int = _parse_power_kw(raw_power)
+    total_mw = (ports_int * kw_int) / 1000.0
+
+    if architecture is not None:
+        resolved_architecture = str(architecture)
+        is_prefab = (
+            bool(prefabricated)
+            if prefabricated is not None
+            else ("Prefabricated" in resolved_architecture)
+        )
+    elif prefabricated is not None:
+        is_prefab = bool(prefabricated)
+        resolved_architecture = ARCHITECTURE_PREFAB if is_prefab else ARCHITECTURE_MODULAR
+    else:
+        is_prefab = False
+        resolved_architecture = ARCHITECTURE_MODULAR
+
+    hw_unit: float = 55000.0 if kw_int == 150 else 115000.0
+    if is_prefab:
         hw_unit *= 0.65
-    hardware_cost = ports * hw_unit
+    hardware_cost = ports_int * hw_unit
 
-    civil_cost: float = 25000.0 + (ports * 10500.0)
-    if prefabricated:
+    civil_cost: float = 25000.0 + (ports_int * 10500.0)
+    if is_prefab:
         civil_cost *= 0.40
 
-    make_ready_base = 35000.0 + (total_mw * 1000.0 * 110.0)
-    if stress_score >= high_stress_threshold:
-        make_ready_multiplier = 1.85
-    elif stress_score >= moderate_stress_threshold:
-        make_ready_multiplier = 1.35
+    score_val = float(stress_score)
+    if score_val >= high_stress_threshold:
+        mr_mult = 1.85
+    elif score_val >= moderate_stress_threshold:
+        mr_mult = 1.35
     else:
-        make_ready_multiplier = 1.0
-    make_ready_cost = make_ready_base * make_ready_multiplier
+        mr_mult = 1.0
 
-    total_capex = hardware_cost + make_ready_cost + civil_cost
+    mr_base = 35000.0 + (total_mw * 1000.0 * 110.0)
+    make_ready_cost = mr_base * mr_mult
+
+    gross_capex = hardware_cost + make_ready_cost + civil_cost
+    tax_credit = calculate_section_30c_credit(
+        gross_capex=gross_capex,
+        ports=ports_int,
+        pwa_met=bool(pwa_met),
+        is_30c_eligible=bool(is_30c_eligible),
+        tract_verified=bool(tract_verified),
+    )
+    net_capex = gross_capex - tax_credit
+    credit_rate = (0.30 if pwa_met else 0.06) if (tract_verified and is_30c_eligible) else 0.0
+
     return CapexBreakdown(
-        power_kw=kw_val,
-        total_mw=total_mw,
-        hardware_cost=hardware_cost,
-        civil_cost=civil_cost,
-        make_ready_base=make_ready_base,
-        make_ready_multiplier=make_ready_multiplier,
-        make_ready_cost=make_ready_cost,
-        total_capex=total_capex,
+        ports=ports_int,
+        power_kw=kw_int,
+        architecture=resolved_architecture,
+        total_mw=round(total_mw, 3),
+        hardware_cost=round(hardware_cost, 2),
+        civil_cost=round(civil_cost, 2),
+        make_ready_base=round(mr_base, 2),
+        make_ready_multiplier=mr_mult,
+        make_ready_cost=round(make_ready_cost, 2),
+        gross_capex=round(gross_capex, 2),
+        tax_credit=round(tax_credit, 2),
+        net_capex=round(net_capex, 2),
+        credit_rate=credit_rate,
     )

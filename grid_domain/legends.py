@@ -1,29 +1,18 @@
-"""Shared color palette, voltage styling, persistent map legend, and hover tooltips."""
+"""Thin compatibility shim delegating ``grid_domain.legends`` to ``ev_grid_shared.legends``."""
 
 from __future__ import annotations
 
-# High-contrast, color-vision-friendly palette paired with explicit text labels
-HEX_CRITICAL = "#FF6B9E"
-HEX_MODERATE = "#F5A623"
-HEX_PRIME = "#56B4E9"
-HEX_ACTIVE_HUB = "#56E39F"
+from typing import Any
 
-PILLAR_CRITICAL_RGBA = [255, 107, 158, 255]
-PILLAR_MODERATE_RGBA = [245, 166, 35, 245]
-PILLAR_PRIME_RGBA = [86, 180, 233, 235]
+from ev_grid_shared import legends as _impl
 
-ARC_CRITICAL_RGBA = [255, 107, 158, 210]
-ARC_MODERATE_RGBA = [245, 166, 35, 205]
-ARC_PRIME_RGBA = [86, 180, 233, 200]
-ARC_TARGET_RGBA = [86, 227, 159, 210]
 
-HUB_CORE_RGBA = [86, 227, 159, 255]
-HUB_HALO_RGBA = [86, 227, 159, 180]
+def __getattr__(name: str) -> Any:
+    return getattr(_impl, name)
 
-VOLTAGE_HIGH_RGBA = [255, 107, 158, 240]
-VOLTAGE_MID_RGBA = [245, 166, 35, 235]
-VOLTAGE_LOW_RGBA = [86, 180, 233, 230]
 
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(dir(_impl)))
 
 def get_voltage_color(voltage_kv: float) -> list[int]:
     """Map transmission line voltage (kV) to the shared RGBA palette."""

@@ -1,19 +1,19 @@
-"""Reusable keyboard-accessible and single-pointer Streamlit map & selection controls.
-
-Implements WCAG 2.2 SC 2.1.1 (Keyboard), SC 2.5.7 (Dragging Movements), and
-SC 2.5.1 (Pointer Gestures) alternatives for PyDeck and Folium map workflows:
-- Single-pointer / keyboard Pan, Zoom, and Reset View controls
-- Bidirectional map <-> selectbox synchronization without rerun loops
-- Keyboard-operable coordinate & GeoJSON custom boundary form
-"""
+"""Thin compatibility shim delegating ``a11y_controls`` to ``ev_grid_shared.a11y_controls``."""
 
 from __future__ import annotations
 
+from typing import Any
 import json
 from typing import Any, Callable, Dict, Iterable, Optional, Sequence, Tuple
 
 import streamlit as st
 from shapely.geometry import box, shape
+
+from a11y_helpers import (
+    flush_live_announcement,
+    mount_live_region,
+    queue_live_announcement,
+)
 
 PRESET_CORRIDORS: Dict[str, Dict[str, Any]] = {
     "Custom Coordinates": None,
@@ -146,6 +146,21 @@ def focus_map_on(
             st.session_state[f"{key_prefix}_zoom"] = float(min_zoom)
 
 
+def _format_navigation_announcement(action: str, lat: float, lon: float, zoom: float) -> str:
+    """Build a concise screen-reader status announcement for a map pan/zoom/reset action."""
+    action_labels = {
+        "pan_north": "Map panned north",
+        "pan_south": "Map panned south",
+        "pan_west": "Map panned west",
+        "pan_east": "Map panned east",
+        "zoom_in": "Map zoomed in",
+        "zoom_out": "Map zoomed out",
+        "reset": "Map view reset",
+    }
+    prefix = action_labels.get(action, "Map viewport updated")
+    return f"{prefix}. Center latitude {lat:.4f}, longitude {lon:.4f}, zoom {zoom:.1f}."
+
+
 def render_map_navigation_controls(
     key_prefix: str,
     default_lat: float,
@@ -156,8 +171,10 @@ def render_map_navigation_controls(
     max_zoom: float = 18.0,
     zoom_step: float = 1.0,
     label: str = "Map Navigation Controls (Keyboard & Single-Pointer)",
+    live_region: Any = None,
+    status_state_key: Optional[str] = None,
 ) -> Tuple[float, float, float]:
-    """Render single-pointer / keyboard Pan, Zoom, and Reset View buttons."""
+    """Render single-pointer / keyboard Pan, Zoom, and Reset View buttons with live-region updates."""
     lat, lon, zoom = init_map_view_state(
         key_prefix=key_prefix,
         default_lat=default_lat,
@@ -165,23 +182,30 @@ def render_map_navigation_controls(
         default_zoom=default_zoom,
         context_key=context_key,
     )
+    status_key = status_state_key or f"{key_prefix}_nav_status"
+    nav_live_region = (
+        live_region
+        if live_region is not None
+        else mount_live_region(f"{key_prefix}-nav-status", politeness="polite")
+    )
+    flush_live_announcement(nav_live_region, status_key)
 
-    st.caption(f"🧭 **{label}** — Center: `{lat:.4f}, {lon:.4f}` | Zoom: `{zoom:.1f}`")
+    st.caption(f"**{label}** — Center: `{lat:.4f}, {lon:.4f}` | Zoom: `{zoom:.1f}`")
     cols = st.columns(7)
     actions = [
-        ("⬆️ Pan North", "pan_north"),
-        ("⬇️ Pan South", "pan_south"),
-        ("⬅️ Pan West", "pan_west"),
-        ("➡️ Pan East", "pan_east"),
-        ("\u2795 Zoom In", "zoom_in"),
-        ("\u2796 Zoom Out", "zoom_out"),
-        ("🔄 Reset View", "reset"),
+        ("Pan North", "pan_north"),
+        ("Pan South", "pan_south"),
+        ("Pan West", "pan_west"),
+        ("Pan East", "pan_east"),
+        ("Zoom In", "zoom_in"),
+        ("Zoom Out", "zoom_out"),
+        ("Reset View", "reset"),
     ]
     for col, (btn_label, action) in zip(cols, actions, strict=True):
         if col.button(
             btn_label,
             key=f"{key_prefix}_btn_{action}",
-            use_container_width=True,
+            width="stretch",
         ):
             new_lat, new_lon, new_zoom = apply_navigation_action(
                 lat=lat,
@@ -198,6 +222,10 @@ def render_map_navigation_controls(
             st.session_state[f"{key_prefix}_lat"] = new_lat
             st.session_state[f"{key_prefix}_lon"] = new_lon
             st.session_state[f"{key_prefix}_zoom"] = new_zoom
+            queue_live_announcement(
+                status_key,
+                _format_navigation_announcement(action, new_lat, new_lon, new_zoom),
+            )
             st.rerun()
 
     return (
@@ -417,51 +445,12 @@ def render_coordinate_boundary_form(
             help="Pre-fills the North, South, East, and West coordinates for a major U.S. corridor.",
         )
 
-        c1, c2, c3, c4 = st.columns(4)
-        north = c1.number_input(
-            "North Latitude",
-            min_value=-90.0,
-            max_value=90.0,
-            step=0.05,
-            format="%.4f",
-            key=f"{state_key}_input_north",
-        )
-        south = c2.number_input(
-            "South Latitude",
-            min_value=-90.0,
-            max_value=90.0,
-            step=0.05,
-            format="%.4f",
-            key=f"{state_key}_input_south",
-        )
-        west = c3.number_input(
-            "West Longitude",
-            min_value=-180.0,
-            max_value=180.0,
-            step=0.05,
-            format="%.4f",
-            key=f"{state_key}_input_west",
-        )
-        east = c4.number_input(
-            "East Longitude",
-            min_value=-180.0,
-            max_value=180.0,
-            step=0.05,
-            format="%.4f",
-            key=f"{state_key}_input_east",
-        )
+from ev_grid_shared import a11y_controls as _impl
 
-        geojson_text = st.text_area(
-            "Optional GeoJSON Polygon (Overrides Bounding Box when provided)",
-            key=geojson_key,
-            height=90,
-            placeholder='{"type": "Polygon", "coordinates": [[[-80.3, 40.2], [-79.7, 40.2], [-79.7, 40.6], [-80.3, 40.6], [-80.3, 40.2]]]}',
-        )
+st = _impl.st
 
         btn_apply, btn_clear = st.columns([1, 1])
-        if btn_apply.button(
-            "✅ Apply Boundary", key=f"{state_key}_apply_btn", use_container_width=True
-        ):
+        if btn_apply.button("✅ Apply Boundary", key=f"{state_key}_apply_btn", width="stretch"):
             if geojson_text and geojson_text.strip():
                 poly, err = parse_geojson_polygon(geojson_text)
             else:
@@ -469,28 +458,14 @@ def render_coordinate_boundary_form(
                     north=north, south=south, east=east, west=west
                 )
 
-            if err:
-                st.error(err)
-            elif poly is not None:
-                st.session_state[state_key] = poly.__geo_interface__
-                st.session_state[source_key] = "form"
-                if map_key_prefix:
-                    centroid = poly.centroid
-                    focus_map_on(map_key_prefix, centroid.y, centroid.x, min_zoom=8.0)
-                st.rerun()
+def __getattr__(name: str) -> Any:
+    return getattr(_impl, name)
 
-        if btn_clear.button(
-            "🗑️ Clear Boundary", key=f"{state_key}_clear_btn", use_container_width=True
-        ):
+        if btn_clear.button("🗑️ Clear Boundary", key=f"{state_key}_clear_btn", width="stretch"):
             st.session_state[state_key] = None
             st.session_state[source_key] = None
             st.session_state[geojson_key] = ""
             st.rerun()
 
-    stored_geojson = st.session_state.get(state_key)
-    if stored_geojson:
-        try:
-            return shape(stored_geojson)
-        except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
-            return None
-    return None
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(dir(_impl)))

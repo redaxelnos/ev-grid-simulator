@@ -116,3 +116,12 @@ def test_grid_simulator_contains_keyboard_selector_and_nav_controls():
     assert "render_synced_selectbox" in source
     assert "sync_selection_from_map" in source
     assert "Site Selector" in source
+
+
+def test_map_navigation_controls_live_region_and_plain_labels():
+    source = (REPO_ROOT / "a11y_controls.py").read_text(encoding="utf-8")
+    assert "queue_live_announcement(" in source
+    assert "flush_live_announcement(" in source
+    assert "mount_live_region(" in source
+    for emoji in ('"🧭 ', '"\u2795 ', '"\u2796 ', '"🔄 ', '"⬆️ ', '"⬇️ ', '"⬅️ ', '"➡️ '):
+        assert emoji not in source

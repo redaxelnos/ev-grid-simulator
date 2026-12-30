@@ -22,6 +22,7 @@ click==8.5.1
     #   streamlit
     #   uvicorn
 packages/ev-grid-shared
+./packages/ev-grid-shared
     # via ev-grid-simulator (pyproject.toml)
 geopandas==1.2.1
     # via ev-grid-simulator (pyproject.toml)

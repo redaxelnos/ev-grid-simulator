@@ -42,3 +42,4 @@ dependencies = [
 
 [tool.uv.sources]
 ev-grid-shared = { path = "packages/ev-grid-shared" }
+ev-grid-shared = { path = "./packages/ev-grid-shared" }

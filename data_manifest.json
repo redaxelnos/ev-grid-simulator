@@ -1,13 +1,13 @@
 {
   "schema_version": "1.0",
-  "generated_at": "2026-12-28T16:45:17+00:00",
+  "generated_at": "2026-12-29T01:45:12+00:00",
   "footprint": "Duquesne Light Company (Allegheny & Beaver Counties, PA)",
   "datasets": {
     "traffic": {
       "file": "dlc_traffic.parquet",
       "source_name": "PennDOT Roadway Traffic Volumes (RMSSEG - Allegheny & Beaver Counties)",
       "source_url": "https://gis.penndot.pa.gov/gis/rest/services/opendata/roadwaytraffic/MapServer/0",
-      "refreshed_at": "2026-12-28T16:45:17+00:00",
+      "refreshed_at": "2026-12-29T01:45:12+00:00",
       "exists": true,
       "row_count": 3652,
       "geoparquet_valid": true,
@@ -26,7 +26,7 @@
       "file": "dlc_hud_muds.parquet",
       "source_name": "HUD Multifamily Assisted Properties (DLC Footprint)",
       "source_url": "https://hudgis-hud.opendata.arcgis.com/",
-      "refreshed_at": "2026-12-28T16:43:08+00:00",
+      "refreshed_at": "2026-12-29T01:45:12+00:00",
       "exists": true,
       "row_count": 85,
       "geoparquet_valid": false,
@@ -51,7 +51,7 @@
       "file": "chargers.parquet",
       "source_name": "NREL AFDC Offline DCFC Snapshot (DLC Footprint)",
       "source_url": "https://developer.nlr.gov/api/alt-fuel-stations/v1.json",
-      "refreshed_at": "2026-12-28T16:43:08+00:00",
+      "refreshed_at": "2026-12-29T01:45:12+00:00",
       "exists": true,
       "row_count": 5,
       "geoparquet_valid": true,
@@ -62,13 +62,14 @@
         "ev_network",
         "ev_dc_fast_num",
         "geometry"
-      ]
+      ],
+      "upstream_refreshed": false
     },
     "gas_stations": {
       "file": "gas_stations.parquet",
       "source_name": "OpenStreetMap Candidate Gas Station Sites (DLC Footprint)",
       "source_url": "https://www.openstreetmap.org/",
-      "refreshed_at": "2026-12-28T16:43:08+00:00",
+      "refreshed_at": "2026-12-29T01:45:12+00:00",
       "exists": true,
       "row_count": 67,
       "geoparquet_valid": true,
@@ -85,7 +86,7 @@
       "file": "county_boundaries.parquet",
       "source_name": "Pennsylvania County Boundaries (Allegheny & Beaver)",
       "source_url": "https://www.pasda.psu.edu/",
-      "refreshed_at": "2026-12-28T16:43:08+00:00",
+      "refreshed_at": "2026-12-29T01:45:12+00:00",
       "exists": true,
       "row_count": 2,
       "geoparquet_valid": true,

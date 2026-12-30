@@ -1,9 +1,15 @@
+import concurrent.futures
+import contextlib
 import importlib
 import logging
 import os
 import sys
 import warnings
 from pathlib import Path
+
+_SHARED_PKG_DIR = Path(__file__).resolve().parent / "packages" / "ev-grid-shared"
+if _SHARED_PKG_DIR.is_dir() and str(_SHARED_PKG_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_PKG_DIR))
 
 import geopandas as gpd
 import numpy as np
@@ -12,6 +18,13 @@ import psycopg2
 import pydeck as pdk
 import requests
 import streamlit as st
+from ev_grid_shared import (
+    build_pydeck_layers,
+    calculate_capex,
+    extract_transmission_paths,
+    inject_accessible_theme,
+    parse_map_selection,
+)
 from shapely import wkt
 
 from a11y_controls import (
@@ -80,7 +93,9 @@ logger.setLevel(logging.INFO)
 warnings.filterwarnings("ignore")
 
 CACHE_TTL_SECONDS = 3600
+DATA_LOAD_MAX_WORKERS = 6
 TRANSMISSION_BOUNDS = (-81.0, 39.8, -79.0, 41.5)
+_UNSET = object()
 
 # Financial & Heuristic Utilization Constants
 DEFAULT_FALLBACK_AADT = 5500.0
@@ -344,7 +359,9 @@ def _default_unavailable_status(source_name: str) -> dict:
     ).to_status_dict()
 
 
-def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.DataFrame]]:
+def _load_transmission_envelope(
+    db_url: str | object | None = _UNSET,
+) -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.DataFrame]]:
     """Query the transmission database for transmission lines and wrap result in a typed DataEnvelope."""
     empty_gdf = gpd.GeoDataFrame(columns=["voltage", "geometry"], crs="EPSG:4326")
     empty_df = pd.DataFrame()
@@ -352,6 +369,9 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
         "Transmission line data is temporarily unavailable. "
         "Transmission distance and stress metrics will display as Unavailable."
     )
+    resolved_db_url = _get_secret("DATABASE_URL") if db_url is _UNSET else db_url
+    if not resolved_db_url:
+        logger.warning("Transmission query skipped: DATABASE_URL is not configured")
     db_url = _get_secret("DATABASE_URL")
     if not db_url:
         logger.warning("Supabase transmission query failed: database URL not configured")
@@ -369,7 +389,7 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
         )
 
     try:
-        conn = psycopg2.connect(db_url, connect_timeout=5)
+        conn = psycopg2.connect(resolved_db_url, connect_timeout=5)
         try:
             trans_query = """
             SELECT COALESCE("VOLTAGE", 0) AS voltage,
@@ -445,9 +465,72 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
         )
 
 
+def _load_geoparquet_stage(path: str, dataset_label: str) -> gpd.GeoDataFrame | None:
+    """Read a required GeoParquet dataset, ensuring EPSG:4326 CRS, or return None on failure."""
+    try:
+        gdf = gpd.read_parquet(path)
+        if gdf.crs is None:
+            gdf = gdf.set_crs("EPSG:4326")
+        return gdf
+    except (OSError, ValueError, RuntimeError):
+        logger.error("Failed to load %s dataset", dataset_label, exc_info=True)
+        return None
+
+
+def _load_chargers_stage(
+    county_boundaries: gpd.GeoDataFrame,
+    api_key: str | None,
+    manifest: dict,
+) -> tuple[gpd.GeoDataFrame, dict]:
+    """Load NREL chargers, gating footprint math and HTTP session creation on api_key."""
+    if not api_key:
+        return load_chargers(
+            county_boundaries=county_boundaries,
+            api_key=None,
+            fallback_path="chargers.parquet",
+            manifest=manifest,
+        )
+
+    nlr_url, nlr_params = build_nrel_request(api_key, county_boundaries)
+    nlr_params.pop("api_key", None)
+    with contextlib.closing(requests.Session()) as http_session:
+        http_session.trust_env = False
+        return load_chargers(
+            county_boundaries=county_boundaries,
+            api_key=api_key,
+            fallback_path="chargers.parquet",
+            manifest=manifest,
+            session=http_session,
+            nlr_url=nlr_url,
+            nlr_params=nlr_params,
+            nlr_headers={"X-Api-Key": api_key},
+        )
+
+
+def _load_counties_and_chargers_stage(
+    api_key: str | None,
+    manifest: dict,
+) -> tuple[gpd.GeoDataFrame | None, gpd.GeoDataFrame | None, dict | None]:
+    """Load county boundaries and immediately chain charger loading once boundaries resolve."""
+    county_boundaries = _load_geoparquet_stage("county_boundaries.parquet", "county boundaries")
+    if county_boundaries is None:
+        return None, None, None
+    local_chargers_gdf, chargers_status = _load_chargers_stage(
+        county_boundaries=county_boundaries,
+        api_key=api_key,
+        manifest=manifest,
+    )
+    return county_boundaries, local_chargers_gdf, chargers_status
+
+
+@st.cache_data(ttl=CACHE_TTL_SECONDS)
 @st.cache_data(ttl=3600)
 def load_data():
+    # Resolve manifest and Streamlit secrets on the main thread before spawning worker threads
     manifest = load_manifest("data_manifest.json")
+    api_key = _get_nrel_api_key()
+    db_url = _get_secret("DATABASE_URL")
+
     provenance = {
         "manifest": manifest,
         "warnings": [],
@@ -459,69 +542,59 @@ def load_data():
     if manifest.get("warning"):
         provenance["warnings"].append(manifest["warning"])
 
-    try:
-        county_boundaries = gpd.read_parquet("county_boundaries.parquet")
-        if county_boundaries.crs is None:
-            county_boundaries = county_boundaries.set_crs("EPSG:4326")
-    except (OSError, ValueError, RuntimeError):
-        logger.error("Failed to load county boundaries dataset", exc_info=True)
+    # Execute independent local GeoParquet, NREL API, and PostGIS loads concurrently
+    with concurrent.futures.ThreadPoolExecutor(max_workers=DATA_LOAD_MAX_WORKERS) as executor:
+        counties_and_chargers_future = executor.submit(
+            _load_counties_and_chargers_stage, api_key, manifest
+        )
+        gas_stations_future = executor.submit(
+            _load_geoparquet_stage, "gas_stations.parquet", "gas stations"
+        )
+        transmission_future = executor.submit(_load_transmission_envelope, db_url)
+        traffic_future = executor.submit(load_traffic, "dlc_traffic.parquet", manifest)
+        hud_muds_future = executor.submit(load_hud_muds, "dlc_hud_muds.parquet", manifest)
+        tracts_future = executor.submit(load_tract_dataset)
+
+    county_boundaries, local_chargers_gdf, chargers_status = counties_and_chargers_future.result()
+    gas_stations_gdf = gas_stations_future.result()
+    trans_envelope = transmission_future.result()
+    traffic_gdf, traffic_status = traffic_future.result()
+    mud_gdf, mud_status = hud_muds_future.result()
+    tracts_gdf, tract_meta, tract_load_warning = tracts_future.result()
+
+    # Preserve fatal error precedence: county boundaries before gas stations
+    if county_boundaries is None:
         msg = "Unable to load county boundary data. Click Retry Data Load to try again."
         provenance["fatal_error"] = msg
         provenance["error"] = msg
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), provenance
 
-    try:
-        gas_stations_gdf = gpd.read_parquet("gas_stations.parquet")
-        if gas_stations_gdf.crs is None:
-            gas_stations_gdf = gas_stations_gdf.set_crs("EPSG:4326")
-    except (OSError, ValueError, RuntimeError):
-        logger.error("Failed to load gas stations dataset", exc_info=True)
+    if gas_stations_gdf is None:
         msg = "Unable to load candidate site data. Click Retry Data Load to try again."
         provenance["fatal_error"] = msg
         provenance["error"] = msg
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), provenance
 
-    # 1. Fetch NREL Chargers with automatic bundled chargers.parquet offline fallback
-    api_key = _get_nrel_api_key()
-    nlr_url, nlr_params = build_nrel_request(api_key or "", county_boundaries)
-    nlr_params.pop("api_key", None)
-    http_session = requests.Session()
-    http_session.trust_env = False
-    local_chargers_gdf, chargers_status = load_chargers(
-        county_boundaries=county_boundaries,
-        api_key=api_key,
-        fallback_path="chargers.parquet",
-        manifest=manifest,
-        session=http_session,
-        nlr_url=nlr_url,
-        nlr_params=nlr_params,
-        nlr_headers={"X-Api-Key": api_key} if api_key else None,
-    )
+    # Assemble provenance and warnings in the exact deterministic order
     provenance["chargers"] = _enrich_status(chargers_status)
     if chargers_status.get("warning"):
         provenance["warnings"].append(chargers_status["warning"])
 
-    # 2. Query Transmission Database for Real Transmission Lines
-    trans_envelope = _load_transmission_envelope()
     transmission_gdf, trans_df = trans_envelope.data
     trans_status = _enrich_status(trans_envelope.to_status_dict())
     provenance["transmission"] = trans_status
     if trans_status.get("warning"):
         provenance["warnings"].append(trans_status["warning"])
 
-    # 3. Load PennDOT Traffic & HUD Multi-Unit Dwelling Datasets with Explicit Provenance
-    traffic_gdf, traffic_status = load_traffic("dlc_traffic.parquet", manifest=manifest)
     provenance["traffic"] = _enrich_status(traffic_status)
     if traffic_status.get("warning"):
         provenance["warnings"].append(traffic_status["warning"])
 
-    mud_gdf, mud_status = load_hud_muds("dlc_hud_muds.parquet", manifest=manifest)
     provenance["hud_muds"] = _enrich_status(mud_status)
     if mud_status.get("warning"):
         provenance["warnings"].append(mud_status["warning"])
 
-    # 4. Spatial Joins (EPSG:2272), Verified Census Tracts & Metrics Calculation
-    tracts_gdf, tract_meta, tract_load_warning = load_tract_dataset()
+    # Spatial Joins (EPSG:2272), Verified Census Tracts & Metrics Calculation on main thread
     tract_warnings = [tract_load_warning] if tract_load_warning else []
     candidate_df, chargers_final_df = compute_site_metrics(
         gas_stations_gdf=gas_stations_gdf,
@@ -863,7 +936,7 @@ if is_composite_mode:
                     [
                         "Stress Unavailable (Transmission Offline)",
                         [139, 148, 158, 210],
-                        [139, 148, 158, 150],
+                        [139, 148, 158, 230],
                     ]
                 )
             if score >= 80.0 or trans > 2.0:
@@ -921,7 +994,7 @@ else:
                     [
                         "Deficit Unavailable (Chargers Offline)",
                         [139, 148, 158, 210],
-                        [139, 148, 158, 150],
+                        [139, 148, 158, 230],
                     ]
                 )
             if dist >= 2.0:
@@ -1081,24 +1154,11 @@ view_state = pdk.ViewState(
     bearing=camera_bearing,
 )
 
-tooltip = {
-    "html": (
-        "<b>{site_title}</b><br/>"
-        'Census Tract GEOID: <code style="font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;">{tract_geoid}</code><br/>'
-        "Justice40 DAC: <b>{j40_status}</b><br/>"
-        "IRS Section 30C: <b>{section_30c_status}</b><br/>"
-        "Basis: {qualification_basis}<br/>"
-        "Vintage: {dataset_vintage}<br/>"
-        "<i>Click or use the Site Selector below to load Empirical Site Dossier</i>"
-    ),
-    "style": get_pydeck_tooltip_style(),
-}
-
 r = pdk.Deck(
     map_style="dark",
     layers=layers,
     initial_view_state=view_state,
-    tooltip=tooltip,
+    tooltip=False,
 )
 
 # Explicit On-Screen Map Legend (Color + Width / Height / Marker Type)
@@ -1143,7 +1203,7 @@ with csv_btn_col:
         file_name="dlc_ev_candidate_shortlist.csv",
         mime="text/csv",
         disabled=export_disabled,
-        use_container_width=True,
+        width="stretch",
         key="ev_download_csv",
     )
 
@@ -1154,7 +1214,7 @@ with geojson_btn_col:
         file_name="dlc_ev_candidate_shortlist.geojson",
         mime="application/geo+json",
         disabled=export_disabled,
-        use_container_width=True,
+        width="stretch",
         key="ev_download_geojson",
     )
 

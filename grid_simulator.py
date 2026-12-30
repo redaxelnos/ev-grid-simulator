@@ -1,8 +1,11 @@
+import concurrent.futures
+import contextlib
+import importlib
 import logging
 import os
-from pathlib import Path
 import sys
 import warnings
+from pathlib import Path
 
 _SHARED_PKG_DIR = Path(__file__).resolve().parent / "packages" / "ev-grid-shared"
 if _SHARED_PKG_DIR.is_dir() and str(_SHARED_PKG_DIR) not in sys.path:
@@ -19,7 +22,6 @@ from ev_grid_shared import (
     build_pydeck_layers,
     calculate_capex,
     extract_transmission_paths,
-    get_pydeck_tooltip_style,
     inject_accessible_theme,
     parse_map_selection,
 )
@@ -32,6 +34,7 @@ from a11y_controls import (
 )
 from a11y_helpers import (
     decorative_icon,
+    flush_live_announcement,
     inject_a11y_styles,
     mount_live_region,
     render_accessible_table,
@@ -67,6 +70,18 @@ from tract_eligibility import (
     load_tract_dataset,
 )
 
+_SHARED_PKG_DIR = Path(__file__).resolve().parent / "packages" / "ev-grid-shared"
+if _SHARED_PKG_DIR.is_dir() and str(_SHARED_PKG_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_PKG_DIR))
+
+_ev_grid_shared = importlib.import_module("ev_grid_shared")
+build_pydeck_layers = _ev_grid_shared.build_pydeck_layers
+calculate_capex = _ev_grid_shared.calculate_capex
+extract_transmission_paths = _ev_grid_shared.extract_transmission_paths
+get_pydeck_tooltip_style = _ev_grid_shared.get_pydeck_tooltip_style
+inject_accessible_theme = _ev_grid_shared.inject_accessible_theme
+parse_map_selection = _ev_grid_shared.parse_map_selection
+
 logger = logging.getLogger(__name__)
 if not logger.handlers:
     _stderr_handler = logging.StreamHandler(sys.stderr)
@@ -79,7 +94,9 @@ logger.setLevel(logging.INFO)
 warnings.filterwarnings("ignore")
 
 CACHE_TTL_SECONDS = 3600
+DATA_LOAD_MAX_WORKERS = 6
 TRANSMISSION_BOUNDS = (-81.0, 39.8, -79.0, 41.5)
+_UNSET = object()
 
 # Financial & Heuristic Utilization Constants
 DEFAULT_FALLBACK_AADT = 5500.0
@@ -248,10 +265,10 @@ def _format_provenance_badge(status: dict) -> str:
     refreshed_at = status.get("refreshed_at")
     date_suffix = f" · {str(refreshed_at)[:10]}" if refreshed_at else ""
     if status_val == DataStatus.LIVE.value or mode in ("live", "empirical"):
-        return f"🟢 **{label}** ({rows:,} rows{date_suffix})"
+        return f"{decorative_icon('🟢')} **{label}** ({rows:,} rows{date_suffix})"
     if status_val == DataStatus.DEGRADED.value or mode == "offline_fallback":
-        return f"🟡 **{label}** ({rows:,} rows)"
-    return f"🔴 **{label}** (unavailable)"
+        return f"{decorative_icon('🟡')} **{label}** ({rows:,} rows)"
+    return f"{decorative_icon('🔴')} **{label}** (unavailable)"
 
 
 def _load_hud_muds(parquet_path: str = "dlc_hud_muds.parquet") -> tuple[gpd.GeoDataFrame, str]:
@@ -298,7 +315,9 @@ def _load_traffic(
     except (OSError, ValueError, KeyError, RuntimeError):
         logger.debug("CSV traffic fallback unavailable for %s", csv_path)
     return gpd.GeoDataFrame(), str(
-        status.get("detail", status.get("message", f"Traffic geometry unavailable in {parquet_path}"))
+        status.get(
+            "detail", status.get("message", f"Traffic geometry unavailable in {parquet_path}")
+        )
     )
 
 
@@ -341,7 +360,9 @@ def _default_unavailable_status(source_name: str) -> dict:
     ).to_status_dict()
 
 
-def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.DataFrame]]:
+def _load_transmission_envelope(
+    db_url: str | object | None = _UNSET,
+) -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.DataFrame]]:
     """Query the transmission database for transmission lines and wrap result in a typed DataEnvelope."""
     empty_gdf = gpd.GeoDataFrame(columns=["voltage", "geometry"], crs="EPSG:4326")
     empty_df = pd.DataFrame()
@@ -349,9 +370,12 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
         "Transmission line data is temporarily unavailable. "
         "Transmission distance and stress metrics will display as Unavailable."
     )
+    resolved_db_url = _get_secret("DATABASE_URL") if db_url is _UNSET else db_url
+    if not resolved_db_url:
+        logger.warning("Transmission query skipped: DATABASE_URL is not configured")
     db_url = _get_secret("DATABASE_URL")
     if not db_url:
-        logger.warning("Transmission query skipped: DATABASE_URL is not configured")
+        logger.warning("Supabase transmission query failed: database URL not configured")
         return DataEnvelope(
             status=DataStatus.UNAVAILABLE,
             data=(empty_gdf, empty_df),
@@ -366,7 +390,7 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
         )
 
     try:
-        conn = psycopg2.connect(db_url, connect_timeout=5)
+        conn = psycopg2.connect(resolved_db_url, connect_timeout=5)
         try:
             trans_query = """
             SELECT COALESCE("VOLTAGE", 0) AS voltage,
@@ -411,7 +435,7 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
             )
 
         empty_msg = (
-            "Transmission database returned zero transmission lines; "
+            "Transmission grid database returned zero transmission lines; "
             "transmission stress metrics are Unavailable."
         )
         return DataEnvelope(
@@ -427,7 +451,7 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
             warning=empty_msg,
         )
     except (psycopg2.Error, OSError, RuntimeError, ValueError, TypeError):
-        logger.warning("Transmission database query failed", exc_info=True)
+        logger.warning("Supabase transmission query failed", exc_info=True)
         return DataEnvelope(
             status=DataStatus.UNAVAILABLE,
             data=(empty_gdf, empty_df),
@@ -442,9 +466,72 @@ def _load_transmission_envelope() -> DataEnvelope[tuple[gpd.GeoDataFrame, pd.Dat
         )
 
 
+def _load_geoparquet_stage(path: str, dataset_label: str) -> gpd.GeoDataFrame | None:
+    """Read a required GeoParquet dataset, ensuring EPSG:4326 CRS, or return None on failure."""
+    try:
+        gdf = gpd.read_parquet(path)
+        if gdf.crs is None:
+            gdf = gdf.set_crs("EPSG:4326")
+        return gdf
+    except (OSError, ValueError, RuntimeError):
+        logger.error("Failed to load %s dataset", dataset_label, exc_info=True)
+        return None
+
+
+def _load_chargers_stage(
+    county_boundaries: gpd.GeoDataFrame,
+    api_key: str | None,
+    manifest: dict,
+) -> tuple[gpd.GeoDataFrame, dict]:
+    """Load NREL chargers, gating footprint math and HTTP session creation on api_key."""
+    if not api_key:
+        return load_chargers(
+            county_boundaries=county_boundaries,
+            api_key=None,
+            fallback_path="chargers.parquet",
+            manifest=manifest,
+        )
+
+    nlr_url, nlr_params = build_nrel_request(api_key, county_boundaries)
+    nlr_params.pop("api_key", None)
+    with contextlib.closing(requests.Session()) as http_session:
+        http_session.trust_env = False
+        return load_chargers(
+            county_boundaries=county_boundaries,
+            api_key=api_key,
+            fallback_path="chargers.parquet",
+            manifest=manifest,
+            session=http_session,
+            nlr_url=nlr_url,
+            nlr_params=nlr_params,
+            nlr_headers={"X-Api-Key": api_key},
+        )
+
+
+def _load_counties_and_chargers_stage(
+    api_key: str | None,
+    manifest: dict,
+) -> tuple[gpd.GeoDataFrame | None, gpd.GeoDataFrame | None, dict | None]:
+    """Load county boundaries and immediately chain charger loading once boundaries resolve."""
+    county_boundaries = _load_geoparquet_stage("county_boundaries.parquet", "county boundaries")
+    if county_boundaries is None:
+        return None, None, None
+    local_chargers_gdf, chargers_status = _load_chargers_stage(
+        county_boundaries=county_boundaries,
+        api_key=api_key,
+        manifest=manifest,
+    )
+    return county_boundaries, local_chargers_gdf, chargers_status
+
+
 @st.cache_data(ttl=CACHE_TTL_SECONDS)
+@st.cache_data(ttl=3600)
 def load_data():
+    # Resolve manifest and Streamlit secrets on the main thread before spawning worker threads
     manifest = load_manifest("data_manifest.json")
+    api_key = _get_nrel_api_key()
+    db_url = _get_secret("DATABASE_URL")
+
     provenance = {
         "manifest": manifest,
         "warnings": [],
@@ -456,69 +543,59 @@ def load_data():
     if manifest.get("warning"):
         provenance["warnings"].append(manifest["warning"])
 
-    try:
-        county_boundaries = gpd.read_parquet("county_boundaries.parquet")
-        if county_boundaries.crs is None:
-            county_boundaries = county_boundaries.set_crs("EPSG:4326")
-    except (OSError, ValueError, RuntimeError):
-        logger.error("Failed to load county boundaries dataset", exc_info=True)
+    # Execute independent local GeoParquet, NREL API, and PostGIS loads concurrently
+    with concurrent.futures.ThreadPoolExecutor(max_workers=DATA_LOAD_MAX_WORKERS) as executor:
+        counties_and_chargers_future = executor.submit(
+            _load_counties_and_chargers_stage, api_key, manifest
+        )
+        gas_stations_future = executor.submit(
+            _load_geoparquet_stage, "gas_stations.parquet", "gas stations"
+        )
+        transmission_future = executor.submit(_load_transmission_envelope, db_url)
+        traffic_future = executor.submit(load_traffic, "dlc_traffic.parquet", manifest)
+        hud_muds_future = executor.submit(load_hud_muds, "dlc_hud_muds.parquet", manifest)
+        tracts_future = executor.submit(load_tract_dataset)
+
+    county_boundaries, local_chargers_gdf, chargers_status = counties_and_chargers_future.result()
+    gas_stations_gdf = gas_stations_future.result()
+    trans_envelope = transmission_future.result()
+    traffic_gdf, traffic_status = traffic_future.result()
+    mud_gdf, mud_status = hud_muds_future.result()
+    tracts_gdf, tract_meta, tract_load_warning = tracts_future.result()
+
+    # Preserve fatal error precedence: county boundaries before gas stations
+    if county_boundaries is None:
         msg = "Unable to load county boundary data. Click Retry Data Load to try again."
         provenance["fatal_error"] = msg
         provenance["error"] = msg
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), provenance
 
-    try:
-        gas_stations_gdf = gpd.read_parquet("gas_stations.parquet")
-        if gas_stations_gdf.crs is None:
-            gas_stations_gdf = gas_stations_gdf.set_crs("EPSG:4326")
-    except (OSError, ValueError, RuntimeError):
-        logger.error("Failed to load gas stations dataset", exc_info=True)
+    if gas_stations_gdf is None:
         msg = "Unable to load candidate site data. Click Retry Data Load to try again."
         provenance["fatal_error"] = msg
         provenance["error"] = msg
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), provenance
 
-    # 1. Fetch NREL Chargers with automatic bundled chargers.parquet offline fallback
-    api_key = _get_nrel_api_key()
-    nlr_url, nlr_params = build_nrel_request(api_key or "", county_boundaries)
-    nlr_params.pop("api_key", None)
-    http_session = requests.Session()
-    http_session.trust_env = False
-    local_chargers_gdf, chargers_status = load_chargers(
-        county_boundaries=county_boundaries,
-        api_key=api_key,
-        fallback_path="chargers.parquet",
-        manifest=manifest,
-        session=http_session,
-        nlr_url=nlr_url,
-        nlr_params=nlr_params,
-        nlr_headers={"X-Api-Key": api_key} if api_key else None,
-    )
+    # Assemble provenance and warnings in the exact deterministic order
     provenance["chargers"] = _enrich_status(chargers_status)
     if chargers_status.get("warning"):
         provenance["warnings"].append(chargers_status["warning"])
 
-    # 2. Query Transmission Database for Real Transmission Lines
-    trans_envelope = _load_transmission_envelope()
     transmission_gdf, trans_df = trans_envelope.data
     trans_status = _enrich_status(trans_envelope.to_status_dict())
     provenance["transmission"] = trans_status
     if trans_status.get("warning"):
         provenance["warnings"].append(trans_status["warning"])
 
-    # 3. Load PennDOT Traffic & HUD Multi-Unit Dwelling Datasets with Explicit Provenance
-    traffic_gdf, traffic_status = load_traffic("dlc_traffic.parquet", manifest=manifest)
     provenance["traffic"] = _enrich_status(traffic_status)
     if traffic_status.get("warning"):
         provenance["warnings"].append(traffic_status["warning"])
 
-    mud_gdf, mud_status = load_hud_muds("dlc_hud_muds.parquet", manifest=manifest)
     provenance["hud_muds"] = _enrich_status(mud_status)
     if mud_status.get("warning"):
         provenance["warnings"].append(mud_status["warning"])
 
-    # 4. Spatial Joins (EPSG:2272), Verified Census Tracts & Metrics Calculation
-    tracts_gdf, tract_meta, tract_load_warning = load_tract_dataset()
+    # Spatial Joins (EPSG:2272), Verified Census Tracts & Metrics Calculation on main thread
     tract_warnings = [tract_load_warning] if tract_load_warning else []
     candidate_df, chargers_final_df = compute_site_metrics(
         gas_stations_gdf=gas_stations_gdf,
@@ -702,11 +779,7 @@ with st.sidebar.expander("Methodology & Critical Context", expanded=False):
         ]
     )
 
-    render_heading(
-        "Empirical Data Integration & Live Provenance",
-        level=3,
-        visual_level="compact",
-    )
+    render_heading("Empirical Data Integration & Live Provenance", level=3, visual_level="compact")
     render_semantic_list(
         [
             "**Roadway Traffic Volumes (PennDOT):** Spatially joins verified Average Annual Daily "
@@ -744,14 +817,16 @@ with st.spinner(
 
 if provenance.get("fatal_error"):
     st.error(provenance["fatal_error"])
+    alert_live_region.announce(f"Fatal data load error: {provenance['fatal_error']}")
     st.info(
         "Verify that the bundled geospatial datasets are present in the repository root "
         "(see README.md for setup instructions), then click **Retry Data Load**."
     )
-    st.button("🔄 Retry Data Load", on_click=_retry_data_load, key="retry_fatal_data_load")
+    st.button("Retry Data Load", on_click=_retry_data_load, key="retry_fatal_data_load")
 
-for warning_msg in provenance.get("tract_warnings", []):
-    st.warning(f"⚠️ **Census-Tract Verification Warning:** {warning_msg}")
+tract_warnings = provenance.get("tract_warnings", [])
+for warning_msg in tract_warnings:
+    st.warning(f"**Census-Tract Verification Warning:** {warning_msg}")
 
 traffic_prov = provenance.get(
     "traffic", _default_unavailable_status("PennDOT Roadway Traffic Volumes")
@@ -759,12 +834,8 @@ traffic_prov = provenance.get(
 hud_prov = provenance.get(
     "hud_muds", _default_unavailable_status("HUD Multi-Unit Dwelling Properties")
 )
-chargers_prov = provenance.get(
-    "chargers", _default_unavailable_status("NREL AFDC DCFC Network")
-)
-trans_prov = provenance.get(
-    "transmission", _default_unavailable_status(TRANSMISSION_SOURCE_NAME)
-)
+chargers_prov = provenance.get("chargers", _default_unavailable_status("NREL AFDC DCFC Network"))
+trans_prov = provenance.get("transmission", _default_unavailable_status(TRANSMISSION_SOURCE_NAME))
 manifest_meta = provenance.get("manifest", {})
 
 traffic_unavailable = _is_source_unavailable(traffic_prov)
@@ -775,16 +846,28 @@ trans_unavailable = _is_source_unavailable(trans_prov)
 # Render dataset provenance & freshness inside the sidebar methodology expander
 with provenance_sidebar_placeholder.container():
     st.markdown("---")
-    st.markdown("**Dataset Provenance & Freshness**")
+    render_heading("Dataset Provenance & Freshness", level=3, visual_level="compact")
     manifest_ts = manifest_meta.get("generated_at")
     if manifest_meta.get("available") and manifest_ts:
         st.caption(f"Manifest snapshot: `{str(manifest_ts)[:19].replace('T', ' ')} UTC`")
     else:
         st.caption("Manifest: `data_manifest.json` unavailable (runtime status only)")
-    st.markdown(f"* **PennDOT Traffic:** {_format_provenance_badge(traffic_prov)}")
-    st.markdown(f"* **HUD Multi-Unit Dwellings:** {_format_provenance_badge(hud_prov)}")
-    st.markdown(f"* **DCFC Chargers:** {_format_provenance_badge(chargers_prov)}")
-    st.markdown(f"* **Transmission:** {_format_provenance_badge(trans_prov)}")
+    st.markdown(
+        f"* **PennDOT Traffic:** {_format_provenance_badge(traffic_prov)}",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"* **HUD Multi-Unit Dwellings:** {_format_provenance_badge(hud_prov)}",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"* **DCFC Chargers:** {_format_provenance_badge(chargers_prov)}",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"* **Transmission:** {_format_provenance_badge(trans_prov)}",
+        unsafe_allow_html=True,
+    )
 
 if chargers_prov.get("source") == "bundled_fallback":
     st.sidebar.info(
@@ -794,7 +877,7 @@ if chargers_prov.get("source") == "bundled_fallback":
 
 if provenance.get("warnings"):
     for warn_msg in provenance.get("warnings", []):
-        st.sidebar.warning(f"⚠️ {warn_msg}")
+        st.sidebar.warning(warn_msg)
     st.sidebar.caption(
         "Setup hint: Configure optional API and transmission database credentials locally "
         "(see README.md) to enable live telemetry."
@@ -810,15 +893,22 @@ unavailable_sources = [
     ]
     if is_unavail
 ]
+active_alert_messages: list[str] = []
+if tract_warnings:
+    active_alert_messages.append(f"Census-tract verification warning: {' '.join(tract_warnings)}")
 if unavailable_sources and not provenance.get("fatal_error"):
+    degraded_msg = (
+        f"Degraded Data Sources ({', '.join(unavailable_sources)}): "
+        "One or more upstream datasets are currently unavailable. Affected metrics are marked as "
+        "Unavailable or incomplete rather than substituted with placeholder constants."
+    )
     st.warning(
-        f"⚠️ **Degraded Data Sources ({', '.join(unavailable_sources)}):** "
+        f"**Degraded Data Sources ({', '.join(unavailable_sources)}):** "
         "One or more upstream datasets are currently unavailable. Affected metrics are marked as "
         "`Unavailable` or incomplete rather than substituted with placeholder constants."
     )
-    st.sidebar.button(
-        "🔄 Retry Data Load", on_click=_retry_data_load, key="retry_sidebar_data_load"
-    )
+    active_alert_messages.append(degraded_msg)
+    st.sidebar.button("Retry Data Load", on_click=_retry_data_load, key="retry_sidebar_data_load")
 
 j40_emptied = False
 if j40_filter and not candidate_df.empty:
@@ -827,12 +917,23 @@ if j40_filter and not candidate_df.empty:
         j40_emptied = True
 
 if j40_emptied:
-    st.warning(
-        "⚖️ **No Candidate Sites Match the Justice40 DAC Filter:** "
+    j40_empty_msg = (
+        "No Candidate Sites Match the Justice40 DAC Filter: "
         "Zero candidate conversion sites qualify under the active Justice40 DAC filter. "
         "Clear the filter to restore all candidate sites."
     )
+    st.warning(
+        "**No Candidate Sites Match the Justice40 DAC Filter:** "
+        "Zero candidate conversion sites qualify under the active Justice40 DAC filter. "
+        "Clear the filter to restore all candidate sites."
+    )
+    active_alert_messages.append(j40_empty_msg)
     st.button("Clear Justice40 Filter", on_click=_clear_j40_filter, key="clear_j40_filter_btn")
+
+if active_alert_messages:
+    alert_live_region.announce(" ".join(active_alert_messages))
+else:
+    flush_live_announcement(alert_live_region, "ev_pending_alert_status")
 
 # ---------------------------------------------------------
 # Dynamic Mode Physics & Layer Preparation
@@ -864,7 +965,7 @@ if is_composite_mode:
                     [
                         "Stress Unavailable (Transmission Offline)",
                         [139, 148, 158, 210],
-                        [139, 148, 158, 150],
+                        [139, 148, 158, 230],
                     ]
                 )
             if score >= 80.0 or trans > 2.0:
@@ -922,7 +1023,7 @@ else:
                     [
                         "Deficit Unavailable (Chargers Offline)",
                         [139, 148, 158, 210],
-                        [139, 148, 158, 150],
+                        [139, 148, 158, 230],
                     ]
                 )
             if dist >= 2.0:
@@ -1003,7 +1104,7 @@ col4.metric("IRS 30C Eligible Sites", f"{irs_30c_eligible_count:,}")
 
 if traffic_unavailable or avg_aadt_val is None:
     col5.metric(
-        "Avg PennDOT Average Annual Daily Traffic (AADT)",
+        "Avg PennDOT Average Annual Daily Traffic",
         "Unavailable",
         delta="Traffic data unavailable",
         delta_color="off",
@@ -1015,7 +1116,7 @@ else:
         else traffic_prov.get("label", "PennDOT Empirical")
     )
     col5.metric(
-        "Avg PennDOT Average Annual Daily Traffic (AADT)",
+        "Avg PennDOT Average Annual Daily Traffic",
         f"{avg_aadt_val:,}",
         delta=aadt_delta,
         delta_color="off",
@@ -1082,24 +1183,11 @@ view_state = pdk.ViewState(
     bearing=camera_bearing,
 )
 
-tooltip = {
-    "html": (
-        "<b>{site_title}</b><br/>"
-        'Census Tract GEOID: <code style="font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;">{tract_geoid}</code><br/>'
-        "Justice40 DAC: <b>{j40_status}</b><br/>"
-        "IRS Section 30C: <b>{section_30c_status}</b><br/>"
-        "Basis: {qualification_basis}<br/>"
-        "Vintage: {dataset_vintage}<br/>"
-        "<i>Click or use the Site Selector below to load Empirical Site Dossier</i>"
-    ),
-    "style": get_pydeck_tooltip_style(),
-}
-
 r = pdk.Deck(
     map_style="dark",
     layers=layers,
     initial_view_state=view_state,
-    tooltip=tooltip,
+    tooltip=False,
 )
 
 # Explicit On-Screen Map Legend (Color + Width / Height / Marker Type)
@@ -1144,7 +1232,7 @@ with csv_btn_col:
         file_name="dlc_ev_candidate_shortlist.csv",
         mime="text/csv",
         disabled=export_disabled,
-        use_container_width=True,
+        width="stretch",
         key="ev_download_csv",
     )
 
@@ -1155,7 +1243,7 @@ with geojson_btn_col:
         file_name="dlc_ev_candidate_shortlist.geojson",
         mime="application/geo+json",
         disabled=export_disabled,
-        use_container_width=True,
+        width="stretch",
         key="ev_download_geojson",
     )
 
@@ -1262,51 +1350,60 @@ tab_candidates, tab_chargers = st.tabs(
     ]
 )
 with tab_candidates:
-    sort_col = "real_grid_stress" if is_composite_mode else "dist_miles"
-    sorted_candidates = (
-        candidate_df.sort_values(sort_col, ascending=False, na_position="last")
-        if not candidate_df.empty
-        else candidate_df
-    )
     render_accessible_table(
-        sorted_candidates,
-        caption="Filtered Candidate Gas Station Conversion Sites",
+        ranked_candidate_df,
+        caption="Ranked Candidate Gas Station Conversion Sites",
         columns=[
+            "rank",
             "site_title",
+            "suitability_score",
             "status",
             "dist_miles",
             "trans_dist_miles",
             "real_grid_stress",
-            "feeder_headroom_pct",
+            "j40_status",
+            "source_lat",
+            "source_lon",
             "aadt_index",
             "trk_pct",
             "nearest_mud_name",
             "nearest_mud_units",
+            "mud_dist_miles",
+            "feeder_headroom_pct",
             "tract_geoid",
-            "j40_status",
             "section_30c_status",
         ],
         column_labels={
+            "rank": "Rank",
             "site_title": "Site Name",
+            "suitability_score": "Suitability Score",
             "status": "Classification",
             "dist_miles": "Nearest DCFC (mi)",
             "trans_dist_miles": "Transmission Gap (mi)",
             "real_grid_stress": "Grid Stress",
-            "feeder_headroom_pct": "Feeder Headroom (%)",
-            "aadt_index": "Average Annual Daily Traffic",
-            "trk_pct": "Truck Mix (%)",
-            "nearest_mud_name": "Nearest HUD Multi-Unit Dwelling",
-            "nearest_mud_units": "MUD Units",
-            "tract_geoid": "Census Tract",
             "j40_status": "Justice40 DAC",
+            "source_lat": "Latitude",
+            "source_lon": "Longitude",
+            "aadt_index": "PennDOT AADT",
+            "trk_pct": "Truck Mix (%)",
+            "nearest_mud_name": "Nearest HUD MUD",
+            "nearest_mud_units": "MUD Units",
+            "mud_dist_miles": "MUD Gap (mi)",
+            "feeder_headroom_pct": "Feeder Headroom (%)",
+            "tract_geoid": "Census Tract",
             "section_30c_status": "IRS Section 30C",
         },
         formatters={
+            "rank": lambda v: f"{int(v)}" if pd.notna(v) else "N/A",
+            "suitability_score": lambda v: f"{float(v):.1f}" if pd.notna(v) else "Unavailable",
             "dist_miles": lambda v: f"{float(v):.2f}" if pd.notna(v) else "Unavailable",
             "trans_dist_miles": lambda v: f"{float(v):.2f}" if pd.notna(v) else "Unavailable",
             "real_grid_stress": lambda v: f"{float(v):.1f}" if pd.notna(v) else "Unavailable",
+            "source_lat": lambda v: f"{float(v):.5f}" if pd.notna(v) else "Unavailable",
+            "source_lon": lambda v: f"{float(v):.5f}" if pd.notna(v) else "Unavailable",
             "aadt_index": lambda v: f"{int(v):,}" if pd.notna(v) else "Unavailable",
             "nearest_mud_units": lambda v: f"{int(v):,}" if pd.notna(v) else "Unavailable",
+            "mud_dist_miles": lambda v: f"{float(v):.2f}" if pd.notna(v) else "Unavailable",
             "trk_pct": lambda v: f"{float(v):.1f}%" if pd.notna(v) else "Unavailable",
             "feeder_headroom_pct": lambda v: f"{float(v):.1f}%" if pd.notna(v) else "Unavailable",
         },
@@ -1570,16 +1667,22 @@ if selected_site:
                 )
 
             if not headroom_available:
-                st.warning(
+                feeder_msg = (
                     "Feeder Thermal Assessment Incomplete: Transmission line data is unavailable."
                 )
+                st.warning(feeder_msg)
+                alert_live_region.announce(feeder_msg)
             elif float(headroom_val) < 40.0:
-                st.error(
+                overload_msg = (
                     "Feeder Constraint: High risk of thermal overload. "
                     "Substation reinforcement required."
                 )
+                st.error(overload_msg)
+                alert_live_region.announce(overload_msg)
             elif float(headroom_val) < 70.0:
-                st.warning("Moderate Headroom: Transformer buffering recommended.")
+                moderate_msg = "Moderate Headroom: Transformer buffering recommended."
+                st.warning(moderate_msg)
+                alert_live_region.announce(moderate_msg)
             else:
                 st.success("Stable Feeder Capacity: High hosting capacity available.")
         else:
@@ -1592,12 +1695,21 @@ if selected_site:
         if site_type == "candidate":
             ports = st.number_input("Active Ports", min_value=2, max_value=20, value=4, step=2)
             power = st.selectbox("Power per Port", ["150kW", "350kW"])
+            assume_30c_scenario = st.checkbox(
+                "Assume Section 30C Eligible Tract (Manual Scenario — Verify Externally)",
+                value=False,
+                help=(
+                    "Defaults to off ($0 credit). Enable only to model a hypothetical Section 30C "
+                    "credit scenario after verifying tract eligibility externally via official "
+                    "IRS/ANL mapping tools."
+                ),
+            )
             pwa_met = st.checkbox(
                 "Prevailing Wage & Apprenticeship (PWA) Met?",
                 value=True,
                 help=(
-                    "Unlocks 30% planning credit rate vs. 6% base rate (subject to statutory "
-                    "per-item caps) for sites in verified IRS Section 30C eligible census tracts."
+                    "Unlocks 30% scenario credit rate vs 6% base rate when the manual "
+                    "Section 30C scenario toggle is enabled."
                 ),
             )
 
@@ -1622,34 +1734,48 @@ if selected_site:
             else:
                 mr_mult_label = f"{capex.make_ready_multiplier:.2f}x"
 
-            # Automatic IRS Section 30C planning estimate from verified census-tract join
-            is_30c_eligible = bool(selected_site.get("is_30c_eligible", False))
-            tract_verified = bool(selected_site.get("tract_verified", False))
+            # Section 30C Manual Scenario Estimate (defaults to $0 until explicitly enabled)
             tax_credit = calculate_section_30c_credit(
                 gross_capex=gross_capex,
                 ports=int(ports),
                 pwa_met=bool(pwa_met),
-                is_30c_eligible=is_30c_eligible,
-                tract_verified=tract_verified,
+                is_30c_eligible=bool(assume_30c_scenario),
+                tract_verified=bool(assume_30c_scenario),
             )
             net_capex = gross_capex - tax_credit
 
             st.markdown("---")
             st.markdown(f"**Make-Ready Multiplier:** `{mr_mult_label}`")
             st.markdown(f"**Gross CAPEX:** `${int(gross_capex):,}`")
-            st.markdown(
-                f"{decorative_icon('🏛️')} **Section 30C Credit (Planning Estimate):** "
-                f"`- ${int(tax_credit):,}`",
-                unsafe_allow_html=True,
-            )
-            st.markdown(
-                f"{decorative_icon('💰')} **Net Project CAPEX (Est.):** **`${int(net_capex):,}`**",
-                unsafe_allow_html=True,
-            )
-            if not tract_verified:
-                st.info("Census tract is unverified — Section 30C credit set to `$0`.")
-            elif not is_30c_eligible:
-                st.info("Site tract is not IRS Section 30C eligible — credit set to `$0`.")
+            if assume_30c_scenario:
+                st.markdown(
+                    f"{decorative_icon('🏛️')} **Section 30C Credit (Unverified Scenario Estimate):** "
+                    f"`- ${int(tax_credit):,}`",
+                    unsafe_allow_html=True,
+                )
+                st.markdown(
+                    f"{decorative_icon('💰')} **Net Project CAPEX (Unverified Scenario Estimate):** "
+                    f"**`${int(net_capex):,}`**",
+                    unsafe_allow_html=True,
+                )
+                st.warning(
+                    "Unverified Scenario Estimate: Credit is modeled from your manual toggle. "
+                    "Verify parcel census-tract eligibility externally via official IRS/ANL 30C "
+                    "mapping portals."
+                )
+            else:
+                st.markdown(
+                    f"{decorative_icon('🏛️')} **Section 30C Credit (Manual Scenario Off):** `- $0`",
+                    unsafe_allow_html=True,
+                )
+                st.markdown(
+                    f"{decorative_icon('💰')} **Net Project CAPEX:** **`${int(net_capex):,}`**",
+                    unsafe_allow_html=True,
+                )
+                st.info(
+                    "Section 30C credit defaults to $0. Verify census-tract eligibility externally "
+                    "before enabling the manual scenario toggle."
+                )
 
             if not stress_verified:
                 st.warning(
@@ -1657,14 +1783,20 @@ if selected_site:
                     "because transmission line telemetry is unavailable."
                 )
             st.caption(
-                "Planning estimate based on published IRS census-tract guidance "
-                "(IRS Notice 2024-20); does not constitute formal tax or legal advice."
+                "Manual scenario calculator only — does not determine statutory IRS Section 30C "
+                "eligibility or constitute formal tax or legal advice."
             )
 
             # Inline Utilization & 5-Year Payback Estimator
             st.markdown("---")
-            st.markdown("**📈 Utilization & 5-Year Payback Estimator** *(Editable Heuristic)*")
+            render_heading(
+                "Utilization & 5-Year Payback Estimator (Editable Heuristic)",
+                level=5,
+                visual_level="compact",
+                emoji="📈",
+            )
 
+            site_widget_key = str(effective_site_id or selected_site.get("site_title", "site"))
             default_util = estimate_local_utilization(
                 aadt_index=selected_site.get("aadt_index", DEFAULT_FALLBACK_AADT),
                 trk_pct=selected_site.get("trk_pct", DEFAULT_FALLBACK_TRK_PCT),
@@ -1681,8 +1813,8 @@ if selected_site:
                 step=0.5,
                 key=f"ev_util_pct_{site_widget_key}",
                 help=(
-                    f"Pre-filled heuristic baseline ({default_util:.1f}%) derived from PennDOT AADT, "
-                    "truck mix, HUD Multi-Unit Dwelling density, and nearest-charger gap. "
+                    f"Pre-filled heuristic baseline ({default_util:.1f}%) derived from PennDOT "
+                    "AADT, truck mix, HUD Multi-Unit Dwelling density, and nearest-charger gap. "
                     "Adjust to test scenarios."
                 ),
             )
@@ -1758,13 +1890,13 @@ if selected_site:
             if not payback["is_viable"]:
                 if retail_price <= utility_cost:
                     st.warning(
-                        f"⚠️ **Not viable:** Retail charging price (`${retail_price:.2f}/kWh`) is "
+                        f"**Not viable:** Retail charging price (`${retail_price:.2f}/kWh`) is "
                         f"at or below blended utility energy cost (`${utility_cost:.2f}/kWh`), "
                         f"producing an annual NOI of `${round(payback['annual_noi']):,}/yr`."
                     )
                 else:
                     st.warning(
-                        f"⚠️ **Not viable:** Annual NOI is "
+                        f"**Not viable:** Annual NOI is "
                         f"`${round(payback['annual_noi']):,}/yr` "
                         "(gross charging margin does not cover annual O&M expenses)."
                     )

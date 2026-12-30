@@ -18,7 +18,7 @@ An interactive **Streamlit + PyDeck + GeoPandas** 3D geospatial analytics termin
 
 ## Live Demo
 
-Deploy directly via [Streamlit Community Cloud](https://streamlit.io/cloud) using `grid_simulator.py` as the entrypoint and configuring the required secrets below. Once a verified public deployment URL is available, link it here and set it as the repository's GitHub `Website` (`homepageUrl`) field.
+> **Status:** `pending_deployment` (see [`portfolio-metadata.json`](portfolio-metadata.json)). A verified public deployment URL has not yet been linked. Deploy directly via [Streamlit Community Cloud](https://streamlit.io/cloud) using `grid_simulator.py` as the entrypoint and configuring the required secrets below. Once a public deployment URL is confirmed live, update `homepage_url` and `live_demo_status` in `portfolio-metadata.json`, link it here, and run `python scripts/sync_github_metadata.py`.
 
 ## Repository Contents
 
@@ -32,8 +32,11 @@ Deploy directly via [Streamlit Community Cloud](https://streamlit.io/cloud) usin
 | `chargers.parquet` | Static GeoParquet snapshot of EV charging stations (refreshable via NREL API). |
 | `dlc_traffic.parquet` | Static GeoParquet of PennDOT AADT (`CUR_AADT`) and truck percentage (`TRK_PCT`) road segments. |
 | `dlc_hud_muds.parquet` | Static GeoParquet of HUD Multi-Unit Dwelling (`TOTAL_UNIT_COUNT`) point locations. |
-| `scripts/refresh_data.py` | Dataset validation and refresh script updating `data_manifest.json`. |
+| `scripts/refresh_datasets.py` | Unified PennDOT traffic, optional NREL DCFC, and `data_manifest.json` refresh pipeline. |
 | `data_manifest.json` | Verified dataset schemas, record counts, and refresh timestamps. |
+| `portfolio-metadata.json` | Standardized GitHub repository metadata manifest (`description`, `topics`, `homepage_url`, `entrypoint`, `live_demo_status`). |
+| `scripts/validate_readme_and_metadata.py` | Zero-dependency CI validator checking README structure and `portfolio-metadata.json`. |
+| `scripts/sync_github_metadata.py` | Manual-dispatch script syncing `portfolio-metadata.json` to GitHub repository settings. |
 | `LICENSE` | MIT License. |
 
 ## Local Setup & Running
@@ -85,11 +88,11 @@ streamlit run grid_simulator.py
 - **Supabase PostGIS (`transmission_lines`)**: Queried live via `DATABASE_URL` within the DLC bounding envelope `(-81.0, 39.8, -79.0, 41.5)`.
 
 ### Automated & Manual Refresh
-- **Automated Refresh:** Dataset validation and refresh runs weekly (and manually via `workflow_dispatch`) in `.github/workflows/data-refresh.yml`, executing `scripts/refresh_data.py` and writing verified schemas, record counts, and timestamps to [`data_manifest.json`](data_manifest.json).
+- **Automated Refresh:** Dataset validation and refresh runs weekly (and manually via `workflow_dispatch`) in `.github/workflows/data-refresh.yml`, executing `scripts/refresh_datasets.py`, validating schemas and tests, and opening a pull request with updated [`data_manifest.json`](data_manifest.json).
 - **Manual Refresh Steps:**
   1. Export updated GeoDataFrames from PennDOT, HUD, Census TIGER, or OSM in `EPSG:4326`.
   2. Save updated files using GeoPandas (`gdf.to_parquet("<dataset>.parquet", index=False)`) preserving expected columns (`CUR_AADT`, `TRK_PCT` in `dlc_traffic.parquet`; `TOTAL_UNIT_COUNT` in `dlc_hud_muds.parquet`).
-  3. Run `python scripts/refresh_data.py` to update `data_manifest.json`, verify locally with `streamlit run grid_simulator.py`, and commit the refreshed files.
+  3. Run `python scripts/refresh_datasets.py --skip-fetch` (or omit `--skip-fetch` to pull fresh PennDOT traffic data) to update `data_manifest.json`, verify locally with `streamlit run grid_simulator.py`, and commit the refreshed files.
 
 ## License
 

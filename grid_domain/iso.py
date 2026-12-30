@@ -1,21 +1,18 @@
-"""Non-overlapping U.S. balancing authority (ISO) polygons and EIA-930 telemetry helpers."""
+"""Thin compatibility shim delegating ``grid_domain.iso`` to ``ev_grid_shared.iso``."""
 
 from __future__ import annotations
 
-import logging
-from typing import Any, Callable, Iterable
+from typing import Any
 
-import requests
-from shapely.geometry import Point, Polygon
-
-logger = logging.getLogger(__name__)
-
-UNMAPPED_ISO_CODE = "UNMAPPED"
-UNMAPPED_ISO_NAME = "Unmapped Balancing Authority"
-BASELINE_REGION_LOAD_PCT = 70.0
-EIA_CACHE_TTL_SECONDS = 3600
+from ev_grid_shared import iso as _impl
 
 
+def __getattr__(name: str) -> Any:
+    return getattr(_impl, name)
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(dir(_impl)))
 def _build_region(
     name: str,
     code: str,

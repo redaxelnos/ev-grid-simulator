@@ -32,13 +32,31 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install ruff==0.17.6
+          pip install --no-deps -e ./packages/ev-grid-shared
+          pip install pytest ruff==0.17.6
 
-      - name: Compile application entrypoint
-        run: python -m py_compile grid_simulator.py
+      - name: Compile all Python files
+        run: python -m compileall -q .
 
-      - name: Install Ruff
-        run: pip install ruff==0.17.6
+      - name: Validate data_manifest.json schema
+        run: |
+          python -c "
+          import json
+          from pathlib import Path
+          from data_loader import load_manifest
+
+          raw = json.loads(Path('data_manifest.json').read_text(encoding='utf-8'))
+          assert isinstance(raw, dict), 'data_manifest.json root must be a JSON object'
+          for key in ('schema_version', 'generated_at', 'footprint', 'datasets'):
+              assert key in raw and raw[key], f'Missing required manifest key: {key}'
+          assert isinstance(raw['datasets'], dict), 'datasets must be a dict'
+          expected = {'traffic', 'hud_muds', 'chargers', 'gas_stations', 'county_boundaries'}
+          missing = expected - set(raw['datasets'].keys())
+          assert not missing, f'Missing dataset keys in data_manifest.json: {sorted(missing)}'
+          manifest = load_manifest('data_manifest.json')
+          assert manifest['available'] is True, f'load_manifest failed: {manifest.get(\"warning\")}'
+          print('data_manifest.json validated successfully:', sorted(raw['datasets'].keys()))
+          "
 
       - name: Lint and format check with Ruff
         run: |
@@ -57,8 +75,12 @@ jobs:
           import pydeck
           import shapely
           import pyarrow
+          import ev_grid_shared
           print('All ev-grid-simulator dependencies imported successfully')
           "
+
+      - name: Run pytest suite
+        run: pytest -v tests/
 
   verify-lockfile:
     runs-on: ubuntu-latest
@@ -89,6 +111,11 @@ jobs:
               stripped = line.strip()
               if not stripped or stripped.startswith('#'):
                   continue
+              if stripped.startswith(('packages/', './packages/')) and Path(stripped).is_dir():
+              if stripped.startswith('./'):
+                  assert Path(stripped).exists(), f'Line {i} local path does not exist: {line}'
+              if stripped == './packages/ev-grid-shared':
+                  continue
               assert '==' in stripped, f'Line {i} is not exact-pinned: {line}'
           print('requirements.txt format verified (LF + exact == pins)')
           "
@@ -97,4 +124,3 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-

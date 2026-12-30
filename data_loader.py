@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from dataclasses import dataclass
@@ -540,10 +541,6 @@ def load_chargers(
         )
 
     cleaned_api_key = str(api_key).strip()
-    http = session or requests.Session()
-    if session is None:
-        http.trust_env = False
-
     if nlr_url is None:
         request_url, default_params = build_nrel_request(cleaned_api_key, county_boundaries)
         default_params.pop("api_key", None)
@@ -555,87 +552,82 @@ def load_chargers(
     request_headers = nlr_headers if nlr_headers is not None else {"X-Api-Key": cleaned_api_key}
     fallback_reason: str | None = None
 
-    try:
-        get_kwargs: dict[str, Any] = {"timeout": timeout}
-        if request_params is not None:
-            get_kwargs["params"] = request_params
-        if request_headers is not None:
-            get_kwargs["headers"] = request_headers
-        response = http.get(request_url, **get_kwargs)
-        if response.status_code != 200:
-            fallback_reason = f"NREL/NLR API returned HTTP {response.status_code}."
+    with contextlib.ExitStack() as stack:
+        if session is None:
+            http = stack.enter_context(contextlib.closing(requests.Session()))
+            http.trust_env = False
         else:
-            data = response.json()
-            stations = data.get("fuel_stations", [])
-            if not stations:
-                fallback_reason = "NREL/NLR API returned zero PA charging stations."
-            else:
-                nlr_df = pd.DataFrame(stations)
-                if "ev_dc_fast_num" in nlr_df.columns:
-                    nlr_df["ev_dc_fast_num"] = pd.to_numeric(
-                        nlr_df["ev_dc_fast_num"], errors="coerce"
-                    ).fillna(0)
-                    dcfc_df = nlr_df[nlr_df["ev_dc_fast_num"] > 0].copy()
-                else:
-                    dcfc_df = nlr_df.copy()
+            http = session
 
-                if (
-                    dcfc_df.empty
-                    or "longitude" not in dcfc_df.columns
-                    or "latitude" not in dcfc_df.columns
-                ):
-                    fallback_reason = (
-                        "NREL/NLR API returned zero DC fast-charging stations with coordinates."
-                    )
+        try:
+            get_kwargs: dict[str, Any] = {"timeout": timeout}
+            if request_params is not None:
+                get_kwargs["params"] = request_params
+            if request_headers is not None:
+                get_kwargs["headers"] = request_headers
+            response = http.get(request_url, **get_kwargs)
+            if response.status_code != 200:
+                fallback_reason = f"NREL/NLR API returned HTTP {response.status_code}."
+            else:
+                data = response.json()
+                stations = data.get("fuel_stations", [])
+                if not stations:
+                    fallback_reason = "NREL/NLR API returned zero PA charging stations."
                 else:
-                    dcfc_df["longitude"] = pd.to_numeric(dcfc_df["longitude"], errors="coerce")
-                    dcfc_df["latitude"] = pd.to_numeric(dcfc_df["latitude"], errors="coerce")
-                    dcfc_df = dcfc_df.dropna(subset=["longitude", "latitude"])
-                    if dcfc_df.empty:
+                    nlr_df = pd.DataFrame(stations)
+                    if "ev_dc_fast_num" in nlr_df.columns:
+                        nlr_df["ev_dc_fast_num"] = pd.to_numeric(
+                            nlr_df["ev_dc_fast_num"], errors="coerce"
+                        ).fillna(0)
+                        dcfc_df = nlr_df[nlr_df["ev_dc_fast_num"] > 0].copy()
+                    else:
+                        dcfc_df = nlr_df.copy()
+
+                    if (
+                        dcfc_df.empty
+                        or "longitude" not in dcfc_df.columns
+                        or "latitude" not in dcfc_df.columns
+                    ):
                         fallback_reason = (
-                            "NREL/NLR API returned zero DCFC stations with valid coordinates."
+                            "NREL/NLR API returned zero DC fast-charging stations with coordinates."
                         )
                     else:
-                        nlr_gdf = gpd.GeoDataFrame(
-                            dcfc_df,
-                            geometry=gpd.points_from_xy(dcfc_df["longitude"], dcfc_df["latitude"]),
-                            crs="EPSG:4326",
-                        )
-                        local_chargers_gdf = gpd.sjoin(
-                            nlr_gdf, county_boundaries, how="inner", predicate="intersects"
-                        )
-                        if local_chargers_gdf.empty:
+                        dcfc_df["longitude"] = pd.to_numeric(dcfc_df["longitude"], errors="coerce")
+                        dcfc_df["latitude"] = pd.to_numeric(dcfc_df["latitude"], errors="coerce")
+                        dcfc_df = dcfc_df.dropna(subset=["longitude", "latitude"])
+                        if dcfc_df.empty:
                             fallback_reason = (
-                                "NREL/NLR API returned zero DCFC stations inside the DLC footprint."
+                                "NREL/NLR API returned zero DCFC stations with valid coordinates."
                             )
                         else:
-                            local_chargers_gdf = _normalize_chargers_gdf(local_chargers_gdf)
-                            return local_chargers_gdf, {
-                                "status": DataStatus.LIVE.value,
-                                "source": "live",
-                                "mode": "live",
-                                "label": "Live NREL API",
-                                "source_name": "NREL/NLR Alternative Fuel Stations API (Live)",
-                                "refreshed_at": None,
-                                "row_count": len(local_chargers_gdf),
-                                "count": len(local_chargers_gdf),
-                                "is_fallback": False,
-                                "warning": None,
-                            }
-                            return local_chargers_gdf, DataEnvelope(
-                                status=DataStatus.LIVE,
-                                data=None,
-                                message="Live NREL/NLR DCFC station feed.",
-                                source="live",
-                                mode="live",
-                                label="Live NREL API",
-                                source_name="NREL/NLR Alternative Fuel Stations API (Live)",
-                                refreshed_at=None,
-                                row_count=len(local_chargers_gdf),
-                                warning=None,
-                            ).to_status_dict()
-    except (requests.exceptions.RequestException, ValueError, KeyError) as exc:
-        fallback_reason = f"External NREL/NLR API unreachable ({type(exc).__name__})."
+                            nlr_gdf = gpd.GeoDataFrame(
+                                dcfc_df,
+                                geometry=gpd.points_from_xy(
+                                    dcfc_df["longitude"], dcfc_df["latitude"]
+                                ),
+                                crs="EPSG:4326",
+                            )
+                            local_chargers_gdf = gpd.sjoin(
+                                nlr_gdf, county_boundaries, how="inner", predicate="intersects"
+                            )
+                            if local_chargers_gdf.empty:
+                                fallback_reason = "NREL/NLR API returned zero DCFC stations inside the DLC footprint."
+                            else:
+                                local_chargers_gdf = _normalize_chargers_gdf(local_chargers_gdf)
+                                return local_chargers_gdf, {
+                                    "status": DataStatus.LIVE.value,
+                                    "source": "live",
+                                    "mode": "live",
+                                    "label": "Live NREL API",
+                                    "source_name": "NREL/NLR Alternative Fuel Stations API (Live)",
+                                    "refreshed_at": None,
+                                    "row_count": len(local_chargers_gdf),
+                                    "count": len(local_chargers_gdf),
+                                    "is_fallback": False,
+                                    "warning": None,
+                                }
+        except (requests.exceptions.RequestException, ValueError, KeyError) as exc:
+            fallback_reason = f"External NREL/NLR API unreachable ({type(exc).__name__})."
 
     return _load_offline_chargers(
         fallback_path=fallback_path,

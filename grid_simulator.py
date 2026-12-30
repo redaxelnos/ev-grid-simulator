@@ -1137,7 +1137,7 @@ with csv_btn_col:
         file_name="dlc_ev_candidate_shortlist.csv",
         mime="text/csv",
         disabled=export_disabled,
-        use_container_width=True,
+        width="stretch",
         key="ev_download_csv",
     )
 
@@ -1148,7 +1148,7 @@ with geojson_btn_col:
         file_name="dlc_ev_candidate_shortlist.geojson",
         mime="application/geo+json",
         disabled=export_disabled,
-        use_container_width=True,
+        width="stretch",
         key="ev_download_geojson",
     )
 

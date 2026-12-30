@@ -1,4 +1,4 @@
-"""Tests for collapsed methodology, removed j40_filter, and manual Section 30C scenario toggle."""
+"""Tests for collapsed methodology, absence of synthetic proxy hashes, and manual Section 30C scenario toggle."""
 
 from __future__ import annotations
 
@@ -14,12 +14,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 APP_PATH = REPO_ROOT / "grid_simulator.py"
 
 
-def test_grid_simulator_collapses_methodology_and_removes_j40_filter() -> None:
+def test_grid_simulator_collapses_methodology_and_avoids_synthetic_proxies() -> None:
     source = APP_PATH.read_text(encoding="utf-8")
     tree = ast.parse(source)
 
-    assert "j40_filter" not in source
-    assert "Isolate Justice40 DAC Sites" not in source
     assert "7654321" not in source
     assert "% 100) < 40" not in source
     assert "Zero Proxy" not in source
@@ -51,8 +49,9 @@ def test_section_30c_defaults_to_zero_and_requires_manual_opt_in(monkeypatch) ->
         at.run()
         assert not at.exception
 
-        # Confirm j40_filter checkbox is absent from sidebar
-        assert not any("Justice40" in cb.label for cb in at.sidebar.checkbox)
+        # Confirm j40_filter checkbox is backed by verified CEJST tracts and defaults to False
+        j40_cb = next(cb for cb in at.sidebar.checkbox if "Justice40" in cb.label)
+        assert j40_cb.value is False
 
         # Select the first candidate site via the synced site selector
         site_selector = at.selectbox(key="ev_site_selector")

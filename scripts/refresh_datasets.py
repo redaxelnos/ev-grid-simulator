@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""ETL pipeline to refresh PennDOT traffic GeoParquet and generate data_manifest.json.
+"""Unified ETL pipeline to refresh PennDOT traffic & optional NREL DCFC datasets and generate data_manifest.json.
 
 Downloads PennDOT roadway traffic volume geometries for the Duquesne Light Company
 footprint (Allegheny County = CTY_CODE '02', Beaver County = CTY_CODE '04'),
-validates required schema and geometry columns, writes a compact GeoParquet file
-(`dlc_traffic.parquet`), and records provenance metadata for all bundled datasets
-in `data_manifest.json`.
+optionally refreshes `chargers.parquet` from the NREL Alternative Fuel Stations API
+when `NREL_API_KEY` is provided, validates required schemas and geometry columns,
+and records provenance metadata for all bundled datasets in the canonical dict-keyed
+`data_manifest.json`.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -22,6 +25,10 @@ import pyarrow.parquet as pq
 import requests
 from shapely.geometry import shape
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 PENNDOT_TRAFFIC_LAYER_URL = (
     "https://gis.penndot.pa.gov/gis/rest/services/opendata/roadwaytraffic/MapServer/0"
 )
@@ -30,36 +37,41 @@ DLC_COUNTY_CODES = ("02", "04")  # Allegheny ('02') and Beaver ('04')
 TRAFFIC_OUT_FIELDS = ("ST_RT_NO", "CUR_AADT", "TRK_PCT", "SEG_LNGTH_FEET", "CTY_CODE")
 REQUIRED_TRAFFIC_COLUMNS = ("CUR_AADT", "TRK_PCT", "geometry")
 
-DATASET_METADATA: dict[str, dict[str, str]] = {
+DATASET_METADATA: dict[str, dict[str, Any]] = {
     "traffic": {
         "file": "dlc_traffic.parquet",
         "source_name": "PennDOT Roadway Traffic Volumes (RMSSEG - Allegheny & Beaver Counties)",
         "source_url": PENNDOT_TRAFFIC_LAYER_URL,
         "geometry_source": "geoparquet",
+        "required_columns": ("ST_RT_NO", "CUR_AADT", "TRK_PCT"),
     },
     "hud_muds": {
         "file": "dlc_hud_muds.parquet",
         "source_name": "HUD Multifamily Assisted Properties (DLC Footprint)",
         "source_url": "https://hudgis-hud.opendata.arcgis.com/",
         "geometry_source": "lat_lon_columns",
+        "required_columns": ("PROPERTY_NAME_TEXT", "TOTAL_UNIT_COUNT", "LAT", "LON"),
     },
     "chargers": {
         "file": "chargers.parquet",
         "source_name": "NREL AFDC Offline DCFC Snapshot (DLC Footprint)",
         "source_url": "https://developer.nlr.gov/api/alt-fuel-stations/v1.json",
         "geometry_source": "geoparquet",
+        "required_columns": ("station_name", "ev_network", "ev_dc_fast_num", "geometry"),
     },
     "gas_stations": {
         "file": "gas_stations.parquet",
         "source_name": "OpenStreetMap Candidate Gas Station Sites (DLC Footprint)",
         "source_url": "https://www.openstreetmap.org/",
         "geometry_source": "geoparquet",
+        "required_columns": ("name", "geometry"),
     },
     "county_boundaries": {
         "file": "county_boundaries.parquet",
         "source_name": "Pennsylvania County Boundaries (Allegheny & Beaver)",
         "source_url": "https://www.pasda.psu.edu/",
         "geometry_source": "geoparquet",
+        "required_columns": ("geometry",),
     },
 }
 
@@ -185,8 +197,65 @@ def write_traffic_geoparquet(gdf: gpd.GeoDataFrame, output_path: Path) -> Path:
     return output_path
 
 
+def refresh_chargers_from_nrel(api_key: str, output_dir: Path | None = None) -> bool:
+    """Optionally refresh chargers.parquet from NREL API after schema and row-count validation."""
+    from data_loader import build_nrel_request
+
+    target_dir = output_dir or REPO_ROOT
+    boundaries_path = target_dir / "county_boundaries.parquet"
+    county_boundaries = gpd.read_parquet(boundaries_path)
+    if county_boundaries.crs is None:
+        county_boundaries = county_boundaries.set_crs("EPSG:4326")
+
+    cleaned_api_key = api_key.strip()
+    url, params = build_nrel_request(cleaned_api_key, county_boundaries)
+    params.pop("api_key", None)
+    resp = requests.get(
+        url,
+        params=params,
+        headers={"X-Api-Key": cleaned_api_key},
+        timeout=20,
+    )
+    resp.raise_for_status()
+    stations = resp.json().get("fuel_stations", [])
+    if not stations:
+        raise ValueError("NREL API returned zero fuel_stations records")
+
+    df = pd.DataFrame(stations)
+    if "ev_dc_fast_num" in df.columns:
+        df["ev_dc_fast_num"] = pd.to_numeric(df["ev_dc_fast_num"], errors="coerce").fillna(0)
+        df = df[df["ev_dc_fast_num"] > 0].copy()
+
+    df = df.dropna(subset=["longitude", "latitude"])
+    if df.empty:
+        raise ValueError("NREL API yielded zero valid DCFC station coordinates")
+
+    gdf = gpd.GeoDataFrame(
+        df,
+        geometry=gpd.points_from_xy(df["longitude"], df["latitude"]),
+        crs="EPSG:4326",
+    )
+    local = gpd.sjoin(gdf, county_boundaries, how="inner", predicate="intersects")
+    if local.empty:
+        raise ValueError("Spatial join with county_boundaries.parquet yielded zero chargers")
+
+    out = gpd.GeoDataFrame(
+        {
+            "station_name": local["station_name"].fillna("DC Fast Charger"),
+            "ev_network": local.get(
+                "ev_network", pd.Series(["Unknown Network"] * len(local))
+            ).fillna("Unknown Network"),
+            "ev_dc_fast_num": local["ev_dc_fast_num"].astype(int),
+        },
+        geometry=local.geometry.values,
+        crs="EPSG:4326",
+    )
+    out.to_parquet(target_dir / "chargers.parquet", index=False)
+    return True
+
+
 def inspect_parquet_dataset(
-    file_path: Path, metadata: dict[str, str], refreshed_at: str
+    file_path: Path, metadata: dict[str, Any], refreshed_at: str
 ) -> dict[str, Any]:
     """Inspect a bundled Parquet file and build its manifest entry."""
     entry: dict[str, Any] = {
@@ -239,25 +308,49 @@ def inspect_parquet_dataset(
     return entry
 
 
+def validate_manifest_datasets(manifest: dict[str, Any]) -> None:
+    """Validate that all bundled datasets exist, have rows, and contain required columns."""
+    datasets = manifest.get("datasets")
+    if not isinstance(datasets, dict):
+        raise ValueError("Manifest 'datasets' field must be a dict keyed by dataset name.")
+
+    for key, meta in DATASET_METADATA.items():
+        entry = datasets.get(key)
+        if not isinstance(entry, dict) or not entry.get("exists"):
+            raise FileNotFoundError(f"Required dataset missing: {meta['file']}")
+        if int(entry.get("row_count", 0)) <= 0:
+            raise ValueError(f"Dataset {meta['file']} is empty (0 rows)")
+        columns = set(entry.get("columns", []))
+        missing = [col for col in meta.get("required_columns", ()) if col not in columns]
+        if missing:
+            raise ValueError(f"Dataset {meta['file']} missing required columns: {missing}")
+
+
 def build_manifest(
     output_dir: Path,
     refreshed_datasets: set[str] | None = None,
     existing_manifest: dict[str, Any] | None = None,
     now_iso: str | None = None,
+    nrel_refreshed: bool | None = None,
 ) -> dict[str, Any]:
-    """Build the data_manifest.json payload for all bundled datasets."""
+    """Build the canonical dict-keyed data_manifest.json payload for all bundled datasets."""
     timestamp = now_iso or datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     refreshed = refreshed_datasets or set()
-    prev_datasets = (existing_manifest or {}).get("datasets", {})
+    raw_prev = (existing_manifest or {}).get("datasets", {})
+    prev_datasets = raw_prev if isinstance(raw_prev, dict) else {}
 
     datasets_manifest: dict[str, Any] = {}
     for key, meta in DATASET_METADATA.items():
         file_path = output_dir / meta["file"]
-        if key in refreshed or key not in prev_datasets:
+        prev_entry = prev_datasets.get(key)
+        if key in refreshed or not isinstance(prev_entry, dict):
             item_timestamp = timestamp
         else:
-            item_timestamp = prev_datasets[key].get("refreshed_at", timestamp)
-        datasets_manifest[key] = inspect_parquet_dataset(file_path, meta, item_timestamp)
+            item_timestamp = prev_entry.get("refreshed_at", timestamp)
+        entry = inspect_parquet_dataset(file_path, meta, item_timestamp)
+        if key == "chargers" and nrel_refreshed is not None:
+            entry["upstream_refreshed"] = bool(nrel_refreshed)
+        datasets_manifest[key] = entry
 
     return {
         "schema_version": "1.0",
@@ -267,13 +360,20 @@ def build_manifest(
     }
 
 
-def run_etl(output_dir: Path, skip_fetch: bool = False) -> dict[str, Any]:
-    """Run the PennDOT traffic ETL and write data_manifest.json."""
+def run_etl(
+    output_dir: Path,
+    skip_fetch: bool = False,
+    skip_nrel: bool = False,
+    nrel_api_key: str | None = None,
+) -> dict[str, Any]:
+    """Run PennDOT traffic and optional NREL DCFC refreshes, then write data_manifest.json."""
     manifest_path = output_dir / "data_manifest.json"
     existing_manifest = None
     if manifest_path.exists():
         try:
-            existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("datasets"), dict):
+                existing_manifest = loaded
         except (OSError, json.JSONDecodeError):
             existing_manifest = None
 
@@ -283,40 +383,74 @@ def run_etl(output_dir: Path, skip_fetch: bool = False) -> dict[str, Any]:
         write_traffic_geoparquet(traffic_gdf, output_dir / "dlc_traffic.parquet")
         refreshed.add("traffic")
 
+    refreshed_nrel = False
+    if not skip_nrel:
+        api_key = (
+            nrel_api_key if nrel_api_key is not None else os.environ.get("NREL_API_KEY", "")
+        ).strip()
+        if api_key and api_key != "YOUR_NREL_API_KEY_HERE":
+            try:
+                refreshed_nrel = refresh_chargers_from_nrel(api_key, output_dir=output_dir)
+                if refreshed_nrel:
+                    refreshed.add("chargers")
+            except (
+                KeyError,
+                OSError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+                requests.RequestException,
+            ) as exc:
+                print(f"Warning: NREL refresh skipped due to error: {exc}", file=sys.stderr)
+
     manifest = build_manifest(
         output_dir=output_dir,
         refreshed_datasets=refreshed,
         existing_manifest=existing_manifest,
+        nrel_refreshed=refreshed_nrel,
     )
+    validate_manifest_datasets(manifest)
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Refresh PennDOT traffic GeoParquet and update data_manifest.json."
+        description="Refresh PennDOT traffic & optional NREL DCFC datasets and update data_manifest.json."
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=Path(__file__).resolve().parent.parent,
+        default=REPO_ROOT,
         help="Directory containing bundled Parquet files and data_manifest.json.",
     )
     parser.add_argument(
         "--skip-fetch",
         action="store_true",
-        help="Skip downloading PennDOT traffic data and only regenerate data_manifest.json.",
+        help="Skip downloading PennDOT traffic data.",
+    )
+    parser.add_argument(
+        "--skip-nrel",
+        action="store_true",
+        help="Skip optional NREL DCFC API refresh even if NREL_API_KEY is set.",
     )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
-    manifest = run_etl(output_dir=args.output_dir, skip_fetch=args.skip_fetch)
+    manifest = run_etl(
+        output_dir=args.output_dir,
+        skip_fetch=args.skip_fetch,
+        skip_nrel=args.skip_nrel,
+    )
     traffic_info = manifest["datasets"]["traffic"]
+    chargers_info = manifest["datasets"]["chargers"]
     print(
         f"ETL complete: dlc_traffic.parquet rows={traffic_info['row_count']} "
-        f"geoparquet_valid={traffic_info['geoparquet_valid']}"
+        f"geoparquet_valid={traffic_info['geoparquet_valid']} "
+        f"chargers_rows={chargers_info['row_count']} "
+        f"nrel_refreshed={chargers_info.get('upstream_refreshed', False)}"
     )
 
 

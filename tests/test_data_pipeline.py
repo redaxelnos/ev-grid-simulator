@@ -26,10 +26,11 @@ from data_loader import (
     load_manifest,
     load_traffic,
 )
-from scripts import refresh_data
+from scripts import refresh_datasets
 from scripts.refresh_datasets import (
     build_manifest,
     fetch_penndot_traffic,
+    run_etl,
     validate_traffic_gdf,
     write_traffic_geoparquet,
 )
@@ -593,9 +594,9 @@ def test_refresh_chargers_from_nrel_uses_filtered_request_and_preserves_schema(
     mock_resp.raise_for_status.return_value = None
     mock_resp.json.return_value = {"fuel_stations": sample_stations}
 
-    monkeypatch.setattr(refresh_data, "REPO_ROOT", tmp_path)
-    with patch.object(refresh_data.requests, "get", return_value=mock_resp) as mock_get:
-        refreshed = refresh_data.refresh_chargers_from_nrel("REFRESH_TEST_KEY")
+    monkeypatch.setattr(refresh_datasets, "REPO_ROOT", tmp_path)
+    with patch.object(refresh_datasets.requests, "get", return_value=mock_resp) as mock_get:
+        refreshed = refresh_datasets.refresh_chargers_from_nrel("REFRESH_TEST_KEY")
 
     assert refreshed is True
     mock_get.assert_called_once()
@@ -685,3 +686,45 @@ def test_filtered_nrel_request_reduces_payload_with_identical_output_rows(
     filtered_rows = _run_load(filtered_payload)
     pd.testing.assert_frame_equal(filtered_rows, unfiltered_rows)
     assert len(filtered_rows) == len(bundled_chargers)
+
+
+def test_bundled_data_manifest_parses_with_all_five_dataset_keys():
+    raw = json.loads((REPO_ROOT / "data_manifest.json").read_text(encoding="utf-8"))
+    assert isinstance(raw, dict)
+    assert raw.get("schema_version")
+    assert raw.get("generated_at")
+    assert raw.get("footprint")
+    assert isinstance(raw.get("datasets"), dict)
+
+    expected_keys = {"traffic", "hud_muds", "chargers", "gas_stations", "county_boundaries"}
+    assert set(raw["datasets"].keys()) == expected_keys
+
+    manifest = load_manifest(REPO_ROOT / "data_manifest.json")
+    assert manifest["available"] is True
+    assert manifest["warning"] is None
+    assert set(manifest["datasets"].keys()) == expected_keys
+
+
+def test_run_etl_writes_dict_manifest_without_leaking_secrets(tmp_path: Path):
+    for fname in (
+        "county_boundaries.parquet",
+        "gas_stations.parquet",
+        "chargers.parquet",
+        "dlc_traffic.parquet",
+        "dlc_hud_muds.parquet",
+    ):
+        (tmp_path / fname).write_bytes((REPO_ROOT / fname).read_bytes())
+
+    manifest = run_etl(output_dir=tmp_path, skip_fetch=True, skip_nrel=True)
+    assert manifest["schema_version"] == "1.0"
+    assert set(manifest["datasets"].keys()) == {
+        "traffic",
+        "hud_muds",
+        "chargers",
+        "gas_stations",
+        "county_boundaries",
+    }
+    written_text = (tmp_path / "data_manifest.json").read_text(encoding="utf-8")
+    assert "api_key" not in written_text.lower()
+    loaded = load_manifest(tmp_path / "data_manifest.json")
+    assert loaded["available"] is True

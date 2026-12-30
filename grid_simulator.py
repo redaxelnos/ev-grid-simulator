@@ -34,6 +34,7 @@ from a11y_controls import (
 )
 from a11y_helpers import (
     decorative_icon,
+    flush_live_announcement,
     inject_a11y_styles,
     mount_live_region,
     render_accessible_table,
@@ -264,10 +265,10 @@ def _format_provenance_badge(status: dict) -> str:
     refreshed_at = status.get("refreshed_at")
     date_suffix = f" · {str(refreshed_at)[:10]}" if refreshed_at else ""
     if status_val == DataStatus.LIVE.value or mode in ("live", "empirical"):
-        return f"🟢 **{label}** ({rows:,} rows{date_suffix})"
+        return f"{decorative_icon('🟢')} **{label}** ({rows:,} rows{date_suffix})"
     if status_val == DataStatus.DEGRADED.value or mode == "offline_fallback":
-        return f"🟡 **{label}** ({rows:,} rows)"
-    return f"🔴 **{label}** (unavailable)"
+        return f"{decorative_icon('🟡')} **{label}** ({rows:,} rows)"
+    return f"{decorative_icon('🔴')} **{label}** (unavailable)"
 
 
 def _load_hud_muds(parquet_path: str = "dlc_hud_muds.parquet") -> tuple[gpd.GeoDataFrame, str]:
@@ -434,7 +435,7 @@ def _load_transmission_envelope(
             )
 
         empty_msg = (
-            "Transmission database returned zero transmission lines; "
+            "Transmission grid database returned zero transmission lines; "
             "transmission stress metrics are Unavailable."
         )
         return DataEnvelope(
@@ -778,11 +779,7 @@ with st.sidebar.expander("Methodology & Critical Context", expanded=False):
         ]
     )
 
-    render_heading(
-        "Empirical Data Integration & Live Provenance",
-        level=3,
-        visual_level="compact",
-    )
+    render_heading("Empirical Data Integration & Live Provenance", level=3, visual_level="compact")
     render_semantic_list(
         [
             "**Roadway Traffic Volumes (PennDOT):** Spatially joins verified Average Annual Daily "
@@ -820,14 +817,16 @@ with st.spinner(
 
 if provenance.get("fatal_error"):
     st.error(provenance["fatal_error"])
+    alert_live_region.announce(f"Fatal data load error: {provenance['fatal_error']}")
     st.info(
         "Verify that the bundled geospatial datasets are present in the repository root "
         "(see README.md for setup instructions), then click **Retry Data Load**."
     )
-    st.button("🔄 Retry Data Load", on_click=_retry_data_load, key="retry_fatal_data_load")
+    st.button("Retry Data Load", on_click=_retry_data_load, key="retry_fatal_data_load")
 
-for warning_msg in provenance.get("tract_warnings", []):
-    st.warning(f"⚠️ **Census-Tract Verification Warning:** {warning_msg}")
+tract_warnings = provenance.get("tract_warnings", [])
+for warning_msg in tract_warnings:
+    st.warning(f"**Census-Tract Verification Warning:** {warning_msg}")
 
 traffic_prov = provenance.get(
     "traffic", _default_unavailable_status("PennDOT Roadway Traffic Volumes")
@@ -847,16 +846,28 @@ trans_unavailable = _is_source_unavailable(trans_prov)
 # Render dataset provenance & freshness inside the sidebar methodology expander
 with provenance_sidebar_placeholder.container():
     st.markdown("---")
-    st.markdown("**Dataset Provenance & Freshness**")
+    render_heading("Dataset Provenance & Freshness", level=3, visual_level="compact")
     manifest_ts = manifest_meta.get("generated_at")
     if manifest_meta.get("available") and manifest_ts:
         st.caption(f"Manifest snapshot: `{str(manifest_ts)[:19].replace('T', ' ')} UTC`")
     else:
         st.caption("Manifest: `data_manifest.json` unavailable (runtime status only)")
-    st.markdown(f"* **PennDOT Traffic:** {_format_provenance_badge(traffic_prov)}")
-    st.markdown(f"* **HUD Multi-Unit Dwellings:** {_format_provenance_badge(hud_prov)}")
-    st.markdown(f"* **DCFC Chargers:** {_format_provenance_badge(chargers_prov)}")
-    st.markdown(f"* **Transmission:** {_format_provenance_badge(trans_prov)}")
+    st.markdown(
+        f"* **PennDOT Traffic:** {_format_provenance_badge(traffic_prov)}",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"* **HUD Multi-Unit Dwellings:** {_format_provenance_badge(hud_prov)}",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"* **DCFC Chargers:** {_format_provenance_badge(chargers_prov)}",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"* **Transmission:** {_format_provenance_badge(trans_prov)}",
+        unsafe_allow_html=True,
+    )
 
 if chargers_prov.get("source") == "bundled_fallback":
     st.sidebar.info(
@@ -866,7 +877,7 @@ if chargers_prov.get("source") == "bundled_fallback":
 
 if provenance.get("warnings"):
     for warn_msg in provenance.get("warnings", []):
-        st.sidebar.warning(f"⚠️ {warn_msg}")
+        st.sidebar.warning(warn_msg)
     st.sidebar.caption(
         "Setup hint: Configure optional API and transmission database credentials locally "
         "(see README.md) to enable live telemetry."
@@ -882,15 +893,22 @@ unavailable_sources = [
     ]
     if is_unavail
 ]
+active_alert_messages: list[str] = []
+if tract_warnings:
+    active_alert_messages.append(f"Census-tract verification warning: {' '.join(tract_warnings)}")
 if unavailable_sources and not provenance.get("fatal_error"):
+    degraded_msg = (
+        f"Degraded Data Sources ({', '.join(unavailable_sources)}): "
+        "One or more upstream datasets are currently unavailable. Affected metrics are marked as "
+        "Unavailable or incomplete rather than substituted with placeholder constants."
+    )
     st.warning(
-        f"⚠️ **Degraded Data Sources ({', '.join(unavailable_sources)}):** "
+        f"**Degraded Data Sources ({', '.join(unavailable_sources)}):** "
         "One or more upstream datasets are currently unavailable. Affected metrics are marked as "
         "`Unavailable` or incomplete rather than substituted with placeholder constants."
     )
-    st.sidebar.button(
-        "🔄 Retry Data Load", on_click=_retry_data_load, key="retry_sidebar_data_load"
-    )
+    active_alert_messages.append(degraded_msg)
+    st.sidebar.button("Retry Data Load", on_click=_retry_data_load, key="retry_sidebar_data_load")
 
 j40_emptied = False
 if j40_filter and not candidate_df.empty:
@@ -899,12 +917,23 @@ if j40_filter and not candidate_df.empty:
         j40_emptied = True
 
 if j40_emptied:
-    st.warning(
-        "⚖️ **No Candidate Sites Match the Justice40 DAC Filter:** "
+    j40_empty_msg = (
+        "No Candidate Sites Match the Justice40 DAC Filter: "
         "Zero candidate conversion sites qualify under the active Justice40 DAC filter. "
         "Clear the filter to restore all candidate sites."
     )
+    st.warning(
+        "**No Candidate Sites Match the Justice40 DAC Filter:** "
+        "Zero candidate conversion sites qualify under the active Justice40 DAC filter. "
+        "Clear the filter to restore all candidate sites."
+    )
+    active_alert_messages.append(j40_empty_msg)
     st.button("Clear Justice40 Filter", on_click=_clear_j40_filter, key="clear_j40_filter_btn")
+
+if active_alert_messages:
+    alert_live_region.announce(" ".join(active_alert_messages))
+else:
+    flush_live_announcement(alert_live_region, "ev_pending_alert_status")
 
 # ---------------------------------------------------------
 # Dynamic Mode Physics & Layer Preparation
@@ -1321,51 +1350,60 @@ tab_candidates, tab_chargers = st.tabs(
     ]
 )
 with tab_candidates:
-    sort_col = "real_grid_stress" if is_composite_mode else "dist_miles"
-    sorted_candidates = (
-        candidate_df.sort_values(sort_col, ascending=False, na_position="last")
-        if not candidate_df.empty
-        else candidate_df
-    )
     render_accessible_table(
-        sorted_candidates,
-        caption="Filtered Candidate Gas Station Conversion Sites",
+        ranked_candidate_df,
+        caption="Ranked Candidate Gas Station Conversion Sites",
         columns=[
+            "rank",
             "site_title",
+            "suitability_score",
             "status",
             "dist_miles",
             "trans_dist_miles",
             "real_grid_stress",
-            "feeder_headroom_pct",
+            "j40_status",
+            "source_lat",
+            "source_lon",
             "aadt_index",
             "trk_pct",
             "nearest_mud_name",
             "nearest_mud_units",
+            "mud_dist_miles",
+            "feeder_headroom_pct",
             "tract_geoid",
-            "j40_status",
             "section_30c_status",
         ],
         column_labels={
+            "rank": "Rank",
             "site_title": "Site Name",
+            "suitability_score": "Suitability Score",
             "status": "Classification",
             "dist_miles": "Nearest DCFC (mi)",
             "trans_dist_miles": "Transmission Gap (mi)",
             "real_grid_stress": "Grid Stress",
-            "feeder_headroom_pct": "Feeder Headroom (%)",
-            "aadt_index": "Average Annual Daily Traffic",
-            "trk_pct": "Truck Mix (%)",
-            "nearest_mud_name": "Nearest HUD Multi-Unit Dwelling",
-            "nearest_mud_units": "MUD Units",
-            "tract_geoid": "Census Tract",
             "j40_status": "Justice40 DAC",
+            "source_lat": "Latitude",
+            "source_lon": "Longitude",
+            "aadt_index": "PennDOT AADT",
+            "trk_pct": "Truck Mix (%)",
+            "nearest_mud_name": "Nearest HUD MUD",
+            "nearest_mud_units": "MUD Units",
+            "mud_dist_miles": "MUD Gap (mi)",
+            "feeder_headroom_pct": "Feeder Headroom (%)",
+            "tract_geoid": "Census Tract",
             "section_30c_status": "IRS Section 30C",
         },
         formatters={
+            "rank": lambda v: f"{int(v)}" if pd.notna(v) else "N/A",
+            "suitability_score": lambda v: f"{float(v):.1f}" if pd.notna(v) else "Unavailable",
             "dist_miles": lambda v: f"{float(v):.2f}" if pd.notna(v) else "Unavailable",
             "trans_dist_miles": lambda v: f"{float(v):.2f}" if pd.notna(v) else "Unavailable",
             "real_grid_stress": lambda v: f"{float(v):.1f}" if pd.notna(v) else "Unavailable",
+            "source_lat": lambda v: f"{float(v):.5f}" if pd.notna(v) else "Unavailable",
+            "source_lon": lambda v: f"{float(v):.5f}" if pd.notna(v) else "Unavailable",
             "aadt_index": lambda v: f"{int(v):,}" if pd.notna(v) else "Unavailable",
             "nearest_mud_units": lambda v: f"{int(v):,}" if pd.notna(v) else "Unavailable",
+            "mud_dist_miles": lambda v: f"{float(v):.2f}" if pd.notna(v) else "Unavailable",
             "trk_pct": lambda v: f"{float(v):.1f}%" if pd.notna(v) else "Unavailable",
             "feeder_headroom_pct": lambda v: f"{float(v):.1f}%" if pd.notna(v) else "Unavailable",
         },
@@ -1629,16 +1667,22 @@ if selected_site:
                 )
 
             if not headroom_available:
-                st.warning(
+                feeder_msg = (
                     "Feeder Thermal Assessment Incomplete: Transmission line data is unavailable."
                 )
+                st.warning(feeder_msg)
+                alert_live_region.announce(feeder_msg)
             elif float(headroom_val) < 40.0:
-                st.error(
+                overload_msg = (
                     "Feeder Constraint: High risk of thermal overload. "
                     "Substation reinforcement required."
                 )
+                st.error(overload_msg)
+                alert_live_region.announce(overload_msg)
             elif float(headroom_val) < 70.0:
-                st.warning("Moderate Headroom: Transformer buffering recommended.")
+                moderate_msg = "Moderate Headroom: Transformer buffering recommended."
+                st.warning(moderate_msg)
+                alert_live_region.announce(moderate_msg)
             else:
                 st.success("Stable Feeder Capacity: High hosting capacity available.")
         else:
@@ -1745,8 +1789,14 @@ if selected_site:
 
             # Inline Utilization & 5-Year Payback Estimator
             st.markdown("---")
-            st.markdown("**📈 Utilization & 5-Year Payback Estimator** *(Editable Heuristic)*")
+            render_heading(
+                "Utilization & 5-Year Payback Estimator (Editable Heuristic)",
+                level=5,
+                visual_level="compact",
+                emoji="📈",
+            )
 
+            site_widget_key = str(effective_site_id or selected_site.get("site_title", "site"))
             default_util = estimate_local_utilization(
                 aadt_index=selected_site.get("aadt_index", DEFAULT_FALLBACK_AADT),
                 trk_pct=selected_site.get("trk_pct", DEFAULT_FALLBACK_TRK_PCT),
@@ -1763,8 +1813,8 @@ if selected_site:
                 step=0.5,
                 key=f"ev_util_pct_{site_widget_key}",
                 help=(
-                    f"Pre-filled heuristic baseline ({default_util:.1f}%) derived from PennDOT AADT, "
-                    "truck mix, HUD Multi-Unit Dwelling density, and nearest-charger gap. "
+                    f"Pre-filled heuristic baseline ({default_util:.1f}%) derived from PennDOT "
+                    "AADT, truck mix, HUD Multi-Unit Dwelling density, and nearest-charger gap. "
                     "Adjust to test scenarios."
                 ),
             )
@@ -1840,13 +1890,13 @@ if selected_site:
             if not payback["is_viable"]:
                 if retail_price <= utility_cost:
                     st.warning(
-                        f"⚠️ **Not viable:** Retail charging price (`${retail_price:.2f}/kWh`) is "
+                        f"**Not viable:** Retail charging price (`${retail_price:.2f}/kWh`) is "
                         f"at or below blended utility energy cost (`${utility_cost:.2f}/kWh`), "
                         f"producing an annual NOI of `${round(payback['annual_noi']):,}/yr`."
                     )
                 else:
                     st.warning(
-                        f"⚠️ **Not viable:** Annual NOI is "
+                        f"**Not viable:** Annual NOI is "
                         f"`${round(payback['annual_noi']):,}/yr` "
                         "(gross charging margin does not cover annual O&M expenses)."
                     )

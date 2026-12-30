@@ -22,6 +22,7 @@ from ev_grid_shared import (
     build_pydeck_layers,
     calculate_capex,
     extract_transmission_paths,
+    get_pydeck_tooltip_style,
     inject_accessible_theme,
     parse_map_selection,
 )

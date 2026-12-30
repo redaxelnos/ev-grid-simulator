@@ -8,25 +8,7 @@ from typing import Any, Iterable
 import pandas as pd
 from shapely.geometry import shape
 
-
-def get_voltage_color(voltage: float | int | None) -> list[int]:
-    """Map transmission line voltage (kV) to an accessible RGBA color."""
-    val = float(voltage or 0)
-    if val >= 500:
-        return [255, 107, 158, 240]
-    if val >= 230:
-        return [245, 166, 35, 235]
-    return [86, 180, 233, 230]
-
-
-def get_voltage_width(voltage: float | int | None) -> float:
-    """Map transmission line voltage (kV) to a pixel line width."""
-    val = float(voltage or 0)
-    if val >= 500:
-        return 7.0
-    if val >= 230:
-        return 4.5
-    return 2.5
+from ev_grid_shared.legends import get_voltage_color, get_voltage_width
 
 
 def _filter_coords(

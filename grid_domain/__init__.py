@@ -1,139 +1,23 @@
-"""Shared EV Grid domain package for scoring, telemetry, CAPEX, legends, and copy."""
+"""Thin compatibility shim delegating ``grid_domain`` exports to ``ev_grid_shared``."""
 
-from grid_domain.capex import (
-    ARCHITECTURE_MODULAR,
-    ARCHITECTURE_PREFAB,
-    ARCHITECTURES,
-    POWER_OPTIONS,
-    CapexBreakdown,
-    calculate_capex,
-    calculate_section_30c_credit,
-)
-from grid_domain.copy import (
-    CONTROL_CUSTOM_BOUNDARY,
-    CONTROL_SELECT_REGION,
-    CONTROL_SHOW_ARCS,
-    CONTROL_SHOW_TRANSMISSION,
-    KPI_AVG_CHARGER_DISTANCE,
-    KPI_AVG_STRESS_INDEX,
-    KPI_AVG_TRAFFIC_EMPIRICAL,
-    KPI_AVG_TRAFFIC_FALLBACK,
-    KPI_CRITICAL_STRESS_SITES,
-    KPI_EV_DESERT_SITES,
-    MODE_SPATIAL_DISTANCE,
-    MODE_STRESS_INDEX,
-    SHARED_METHODOLOGY_SECTIONS,
-    VISUAL_MODES,
-)
-from grid_domain.iso import (
-    BASELINE_REGION_LOAD_PCT,
-    EIA_CACHE_TTL_SECONDS,
-    ISO_FOOTPRINTS,
-    UNMAPPED_ISO_CODE,
-    UNMAPPED_ISO_NAME,
-    fetch_eia_region_load,
-    fetch_loads_for_iso_codes,
-    get_iso_for_point,
-    is_unmapped_iso,
-    resolve_site_iso,
-)
-from grid_domain.legends import (
-    ARC_CRITICAL_RGBA,
-    ARC_MODERATE_RGBA,
-    ARC_PRIME_RGBA,
-    ARC_TARGET_RGBA,
-    HEX_ACTIVE_HUB,
-    HEX_CRITICAL,
-    HEX_MODERATE,
-    HEX_PRIME,
-    HUB_CORE_RGBA,
-    HUB_HALO_RGBA,
-    PILLAR_CRITICAL_RGBA,
-    PILLAR_MODERATE_RGBA,
-    PILLAR_PRIME_RGBA,
-    build_map_legend_html,
-    build_tooltip_html,
-    get_voltage_color,
-    get_voltage_width,
-)
-from grid_domain.metrics import (
-    DISTANCE_DESERT_THRESHOLD,
-    DISTANCE_MODERATE_THRESHOLD,
-    STRESS_CRITICAL_THRESHOLD,
-    STRESS_MAX,
-    STRESS_MIN,
-    STRESS_MODERATE_THRESHOLD,
-    SiteTier,
-    classify_distance_tier,
-    classify_stress_tier,
-    compute_grid_stress,
-    format_distance,
-    format_stress_index,
-    round_distance,
-    round_distance_columns,
-)
+from __future__ import annotations
 
-__all__ = [
-    "ARCHITECTURES",
-    "ARCHITECTURE_MODULAR",
-    "ARCHITECTURE_PREFAB",
-    "ARC_CRITICAL_RGBA",
-    "ARC_MODERATE_RGBA",
-    "ARC_PRIME_RGBA",
-    "ARC_TARGET_RGBA",
-    "BASELINE_REGION_LOAD_PCT",
-    "CONTROL_CUSTOM_BOUNDARY",
-    "CONTROL_SELECT_REGION",
-    "CONTROL_SHOW_ARCS",
-    "CONTROL_SHOW_TRANSMISSION",
-    "DISTANCE_DESERT_THRESHOLD",
-    "DISTANCE_MODERATE_THRESHOLD",
-    "EIA_CACHE_TTL_SECONDS",
-    "HEX_ACTIVE_HUB",
-    "HEX_CRITICAL",
-    "HEX_MODERATE",
-    "HEX_PRIME",
-    "HUB_CORE_RGBA",
-    "HUB_HALO_RGBA",
-    "ISO_FOOTPRINTS",
-    "KPI_AVG_CHARGER_DISTANCE",
-    "KPI_AVG_STRESS_INDEX",
-    "KPI_AVG_TRAFFIC_EMPIRICAL",
-    "KPI_AVG_TRAFFIC_FALLBACK",
-    "KPI_CRITICAL_STRESS_SITES",
-    "KPI_EV_DESERT_SITES",
-    "MODE_SPATIAL_DISTANCE",
-    "MODE_STRESS_INDEX",
-    "PILLAR_CRITICAL_RGBA",
-    "PILLAR_MODERATE_RGBA",
-    "PILLAR_PRIME_RGBA",
-    "POWER_OPTIONS",
-    "SHARED_METHODOLOGY_SECTIONS",
-    "STRESS_CRITICAL_THRESHOLD",
-    "STRESS_MAX",
-    "STRESS_MIN",
-    "STRESS_MODERATE_THRESHOLD",
-    "UNMAPPED_ISO_CODE",
-    "UNMAPPED_ISO_NAME",
-    "VISUAL_MODES",
-    "CapexBreakdown",
-    "SiteTier",
-    "build_map_legend_html",
-    "build_tooltip_html",
-    "calculate_capex",
-    "calculate_section_30c_credit",
-    "classify_distance_tier",
-    "classify_stress_tier",
-    "compute_grid_stress",
-    "fetch_eia_region_load",
-    "fetch_loads_for_iso_codes",
-    "format_distance",
-    "format_stress_index",
-    "get_iso_for_point",
-    "get_voltage_color",
-    "get_voltage_width",
-    "is_unmapped_iso",
-    "resolve_site_iso",
-    "round_distance",
-    "round_distance_columns",
-]
+from typing import Any
+
+from ev_grid_shared import capex, copy, iso, legends, metrics
+
+_SUBMODULES = (capex, copy, iso, legends, metrics)
+
+
+def __getattr__(name: str) -> Any:
+    for module in _SUBMODULES:
+        if hasattr(module, name):
+            return getattr(module, name)
+    raise AttributeError(f"module 'grid_domain' has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    names = set(globals())
+    for module in _SUBMODULES:
+        names.update(dir(module))
+    return sorted(names)

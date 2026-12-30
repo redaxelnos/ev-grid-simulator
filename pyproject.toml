@@ -28,6 +28,7 @@ version = "0.1.0"
 description = "EV grid simulator Streamlit application"
 requires-python = ">=3.11"
 dependencies = [
+    "ev-grid-shared",
     "geopandas",
     "numpy",
     "pandas",
@@ -38,3 +39,7 @@ dependencies = [
     "shapely",
     "streamlit",
 ]
+
+[tool.uv.sources]
+ev-grid-shared = { path = "packages/ev-grid-shared" }
+ev-grid-shared = { path = "./packages/ev-grid-shared" }

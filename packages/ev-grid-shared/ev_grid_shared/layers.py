@@ -16,9 +16,12 @@ def build_transmission_layer(trans_df: pd.DataFrame) -> pdk.Layer:
         data=trans_df,
         get_path="path",
         get_color="color",
-        width_units="pixels",
+        width_units=pdk.types.String("pixels"),
         width_scale=1,
         width_min_pixels=2,
+        width_max_pixels=8,
+        joint_rounded=True,
+        cap_rounded=True,
         get_width="width",
         pickable=False,
     )

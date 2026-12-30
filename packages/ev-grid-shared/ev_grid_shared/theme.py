@@ -8,6 +8,18 @@ manage base surfaces and alert banners when configured.
 
 from __future__ import annotations
 
+# Verified WCAG 2.2 Level AA dark-surface color tokens.
+# Contrast ratios on #0d1117 (bg_primary) / #161b22 (bg_secondary):
+#   - text_primary (#c9d1d9): 12.26:1 / 11.21:1 (passes G18 >= 4.5:1)
+#   - text_muted (#8b949e):    6.15:1 /  5.62:1 (passes G18 >= 4.5:1)
+#   - text_bright (#ffffff):  18.92:1 / 17.30:1 (passes G18 >= 4.5:1)
+#   - metric_value (#f0f6fc): 17.80:1 / 16.27:1 (passes G18 >= 4.5:1 & G145 >= 3.0:1)
+#   - metric_alert (#ff7b72):  7.51:1 /  6.87:1 (passes G18 >= 4.5:1)
+#   - metric_warning (#f5a623): 9.65:1 / 8.82:1 (passes G18 >= 4.5:1)
+#   - accent_primary (#58a6ff): 7.49:1 /  6.85:1 (passes G18 >= 4.5:1)
+#   - accent_soft (#a5d6ff):  12.31:1 / 11.25:1 (passes G18 >= 4.5:1)
+#   - badge_fg (#58a6ff) on badge_bg (#1f2937): 5.81:1 (passes G18 >= 4.5:1)
+#   - focus_ring (#58a6ff) on focus_offset (#0d1117): 7.49:1 (passes C40 >= 3.0:1)
 THEME_TOKENS: dict[str, str] = {
     "bg_primary": "#0d1117",
     "bg_secondary": "#161b22",
@@ -19,11 +31,12 @@ THEME_TOKENS: dict[str, str] = {
     "metric_warning": "#f5a623",
     "accent_primary": "#58a6ff",
     "accent_soft": "#a5d6ff",
-    "border_subtle": "#30363d",
+    "border_subtle": "#6e7681",
     "badge_bg": "#1f2937",
     "badge_fg": "#58a6ff",
     "focus_ring": "#58a6ff",
     "focus_offset": "#0d1117",
+    "focus_ring_light": "#1f6feb",
 }
 
 
@@ -47,18 +60,23 @@ def get_accessible_css(
         badge_css = """
     .iso-badge {
         background-color: var(--grid-badge-bg);
-        color: var(--grid-badge-fg);
-        padding: 0.2rem 0.5rem;
+        color: var(--grid-text-primary);
+        padding: 0.25rem 0.625rem;
         border-radius: 0.25rem;
-        font-size: 0.75rem;
+        font-size: 0.875rem;
         line-height: 1.4;
-        font-family: 'Consolas', monospace;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         border: 1px solid var(--grid-border);
         display: inline-block;
         margin: 0.125rem;
         max-width: 100%;
         white-space: normal;
         overflow-wrap: break-word;
+    }
+    .iso-badge code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.8125rem;
+        color: var(--grid-badge-fg);
     }
 """
 
@@ -80,6 +98,7 @@ def get_accessible_css(
         --grid-badge-fg: {t["badge_fg"]};
         --grid-focus-ring: {t["focus_ring"]};
         --grid-focus-offset: {t["focus_offset"]};
+        --grid-focus-ring-light: {t["focus_ring_light"]};
     }}
 {stapp_css}
     [data-testid="stMetricValue"],
@@ -101,6 +120,7 @@ def get_accessible_css(
 
     .st-key-critical_kpi_alert [data-testid="stMetric"] {{
         border-left: 3px solid var(--grid-metric-warning);
+        border-left: 0.1875rem solid var(--grid-metric-warning);
         padding-left: 0.75rem;
     }}
 
@@ -139,7 +159,7 @@ def get_accessible_css(
     [tabindex]:focus-visible {{
         outline: 2px solid var(--grid-focus-ring) !important;
         outline-offset: 2px !important;
-        box-shadow: 0 0 0 4px var(--grid-focus-offset) !important;
+        box-shadow: 0 0 0 2px var(--grid-focus-offset), 0 0 0 4px var(--grid-focus-ring) !important;
         border-radius: 0.25rem;
     }}
 </style>
@@ -163,7 +183,7 @@ def inject_accessible_theme(
 
 
 def get_pydeck_tooltip_style() -> dict[str, str]:
-    """Return WCAG-compliant PyDeck tooltip style with paired colors and rem sizing."""
+    """Return WCAG-compliant PyDeck tooltip style with paired colors and rem sans-serif sizing."""
     return {
         "color": THEME_TOKENS["text_bright"],
         "backgroundColor": THEME_TOKENS["bg_primary"],
@@ -172,4 +192,6 @@ def get_pydeck_tooltip_style() -> dict[str, str]:
         "fontSize": "0.875rem",
         "lineHeight": "1.4",
         "padding": "0.5rem 0.75rem",
+        "lineHeight": "1.45",
+        "padding": "0.625rem 0.75rem",
     }

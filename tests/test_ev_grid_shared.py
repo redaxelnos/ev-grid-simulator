@@ -201,7 +201,14 @@ def test_build_pydeck_layers_respects_visibility_flags():
 
 def test_individual_layer_builders():
     df = pd.DataFrame([{"x": 1}])
-    assert build_transmission_layer(df).id == "transmission_lines_layer"
+    trans_layer = build_transmission_layer(df)
+    assert trans_layer.id == "transmission_lines_layer"
+    trans_cfg = json.loads(trans_layer.to_json())
+    assert "pixels" in str(trans_cfg["widthUnits"])
+    assert trans_cfg["widthMaxPixels"] == 8
+    assert trans_cfg["jointRounded"] is True
+    assert trans_cfg["capRounded"] is True
+
     assert build_kinetic_arcs_layer(df).id == "kinetic_arcs"
     assert build_candidate_sites_layer(df).id == "candidate_sites"
     halo, core = build_charger_layers(df)
@@ -280,3 +287,154 @@ def test_theme_css_helpers():
 
     tooltip_style = get_pydeck_tooltip_style()
     assert tooltip_style["backgroundColor"] == THEME_TOKENS["bg_primary"]
+
+
+def test_version_is_0_2_0_and_exports_all_consolidated_submodules():
+    import ev_grid_shared
+
+    assert ev_grid_shared.__version__ == "0.2.0"
+    for name in (
+        "capex",
+        "copy",
+        "metrics",
+        "legends",
+        "iso",
+        "tract_lookup",
+        "shortlist",
+        "a11y_controls",
+    ):
+        assert hasattr(ev_grid_shared, name)
+
+
+def test_reconciled_capex_supports_both_legacy_and_section_30c_apis():
+    from ev_grid_shared.capex import (
+        ARCHITECTURE_MODULAR,
+        ARCHITECTURE_PREFAB,
+        ARCHITECTURES,
+        POWER_OPTIONS,
+        calculate_section_30c_credit,
+    )
+
+    assert len(ARCHITECTURES) == 2
+    assert POWER_OPTIONS == ["150kW", "350kW"]
+
+    res_domain = calculate_capex(
+        ports=4,
+        power_kw=150,
+        stress_score=85.0,
+        architecture=ARCHITECTURE_PREFAB,
+        pwa_met=True,
+        is_30c_eligible=True,
+        tract_verified=True,
+    )
+    res_legacy = calculate_capex(
+        ports=4,
+        power="150kW",
+        stress_score=85.0,
+        prefabricated=True,
+    )
+    assert res_domain.gross_capex == res_domain.total_capex == res_legacy.total_capex
+    assert res_domain.make_ready_base == res_legacy.make_ready_base
+    assert res_domain.tax_credit == calculate_section_30c_credit(
+        res_domain.gross_capex, ports=4, pwa_met=True, is_30c_eligible=True, tract_verified=True
+    )
+    assert res_domain.net_capex == pytest.approx(res_domain.gross_capex - res_domain.tax_credit)
+    assert res_legacy.architecture == ARCHITECTURE_PREFAB
+    assert calculate_capex(ports=4, power=150).architecture == ARCHITECTURE_MODULAR
+
+
+def test_legends_and_transmission_share_single_voltage_definition_without_duplicate_rows():
+    from ev_grid_shared import legends, transmission
+
+    assert transmission.get_voltage_color is legends.get_voltage_color
+    assert transmission.get_voltage_width is legends.get_voltage_width
+
+    for is_stress_mode in (False, True):
+        html = legends.build_map_legend_html(is_stress_mode=is_stress_mode, show_arcs=True)
+        assert "230\u2013499 kV" in html
+        assert "230-499 kV" not in html
+        assert "65-79" not in html
+        assert "1.00-1.99" not in html
+
+
+def test_iso_strtree_batch_and_pooled_session():
+    from ev_grid_shared import iso
+
+    batch = iso.resolve_site_isos([-79.9959, -104.9903], [40.4406, 39.7392])
+    assert batch[0][0] == "PJM"
+    assert batch[1] == (iso.UNMAPPED_ISO_CODE, iso.UNMAPPED_ISO_NAME)
+
+    session = iso.create_eia_http_session(pool_size=4)
+    try:
+        assert session.get_adapter("https://api.eia.gov")._pool_maxsize >= 4
+    finally:
+        session.close()
+
+
+def test_tract_lookup_package_data_and_explicit_path(tmp_path):
+    from ev_grid_shared import tract_lookup
+
+    table = tract_lookup.load_eligibility_table()
+    assert len(table) > 50000
+
+    custom_csv = tmp_path / "custom_tracts.csv"
+    custom_csv.write_text(
+        "geoid,is_j40_dac,is_30c_eligible,dataset_vintage\n42003020100,1,1,TestVintage\n",
+        encoding="utf-8",
+    )
+    custom_table = tract_lookup.load_eligibility_table(path=custom_csv)
+    assert "42003020100" in custom_table
+    assert custom_table["42003020100"]["dataset_vintage"] == "TestVintage"
+
+
+def test_shortlist_parameterized_pa_and_national_defaults():
+    from ev_grid_shared import shortlist
+
+    df = pd.DataFrame(
+        [
+            {
+                "site_title": "Site A",
+                "dist_miles": 3.0,
+                "trans_dist_miles": 0.5,
+                "real_grid_stress": 60.0,
+                "is_j40_dac": True,
+                "source_lat": 40.44,
+                "source_lon": -79.99,
+                "nearest_charger": "Hub 1",
+                "pillar_color": [255, 0, 0, 255],
+            },
+            {
+                "site_title": "Site B",
+                "dist_miles": 0.5,
+                "trans_dist_miles": 2.5,
+                "real_grid_stress": 85.0,
+                "is_j40_dac": False,
+                "source_lat": 40.45,
+                "source_lon": -79.98,
+                "nearest_charger": "Hub 2",
+                "pillar_color": [0, 255, 0, 255],
+            },
+        ]
+    )
+    ranked = shortlist.compute_suitability_scores(df, weights=shortlist.NATIONAL_DEFAULT_WEIGHTS)
+    assert ranked.iloc[0]["site_title"] == "Site A"
+    csv_text = shortlist.export_shortlist_csv(
+        ranked,
+        display_columns=shortlist.NATIONAL_SHORTLIST_DISPLAY_COLUMNS,
+        export_labels=shortlist.NATIONAL_EXPORT_COLUMN_LABELS,
+    ).decode("utf-8")
+    assert "Nearest Active DCFC Hub" in csv_text
+    assert "pillar_color" not in csv_text
+
+
+def test_a11y_controls_uses_stretch_width_and_valid_syntax():
+    import inspect
+
+    from ev_grid_shared import a11y_controls
+
+    src = inspect.getsource(a11y_controls)
+    assert src.count('width="stretch"') == 3
+    assert "use_container_width" not in src
+    assert "zip(cols, actions, strict=True)" in src
+    poly, err = a11y_controls.build_bounding_box_polygon(40.6, 40.2, -79.7, -80.3)
+    assert err is None and poly is not None

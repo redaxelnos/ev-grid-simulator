@@ -21,6 +21,9 @@ click==8.5.1
     # via
     #   streamlit
     #   uvicorn
+packages/ev-grid-shared
+./packages/ev-grid-shared
+    # via ev-grid-simulator (pyproject.toml)
 geopandas==1.2.1
     # via ev-grid-simulator (pyproject.toml)
 h11==0.16.0
@@ -61,6 +64,7 @@ packaging==26.4
 pandas==3.1.2
     # via
     #   ev-grid-simulator (pyproject.toml)
+    #   ev-grid-shared
     #   geopandas
     #   streamlit
 pillow==13.0.0
@@ -76,6 +80,7 @@ pyarrow==26.0.1
 pydeck==0.9.4
     # via
     #   ev-grid-simulator (pyproject.toml)
+    #   ev-grid-shared
     #   streamlit
 pyogrio==0.13.0
     # via geopandas
@@ -100,11 +105,14 @@ rpds-py==2026.9.1
 shapely==2.2.0
     # via
     #   ev-grid-simulator (pyproject.toml)
+    #   ev-grid-shared
     #   geopandas
 starlette==1.11.2
     # via streamlit
 streamlit==1.69.0
-    # via ev-grid-simulator (pyproject.toml)
+    # via
+    #   ev-grid-simulator (pyproject.toml)
+    #   ev-grid-shared
 typing-extensions==4.16.0
     # via
     #   altair

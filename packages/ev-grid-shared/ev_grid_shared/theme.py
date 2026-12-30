@@ -31,11 +31,12 @@ THEME_TOKENS: dict[str, str] = {
     "metric_warning": "#f5a623",
     "accent_primary": "#58a6ff",
     "accent_soft": "#a5d6ff",
-    "border_subtle": "#30363d",
+    "border_subtle": "#6e7681",
     "badge_bg": "#1f2937",
     "badge_fg": "#58a6ff",
     "focus_ring": "#58a6ff",
     "focus_offset": "#0d1117",
+    "focus_ring_light": "#1f6feb",
 }
 
 
@@ -97,6 +98,7 @@ def get_accessible_css(
         --grid-badge-fg: {t["badge_fg"]};
         --grid-focus-ring: {t["focus_ring"]};
         --grid-focus-offset: {t["focus_offset"]};
+        --grid-focus-ring-light: {t["focus_ring_light"]};
     }}
 {stapp_css}
     [data-testid="stMetricValue"],
@@ -156,7 +158,7 @@ def get_accessible_css(
     [tabindex]:focus-visible {{
         outline: 2px solid var(--grid-focus-ring) !important;
         outline-offset: 2px !important;
-        box-shadow: 0 0 0 4px var(--grid-focus-offset) !important;
+        box-shadow: 0 0 0 2px var(--grid-focus-offset), 0 0 0 4px var(--grid-focus-ring) !important;
         border-radius: 0.25rem;
     }}
 </style>

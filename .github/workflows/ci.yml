@@ -111,6 +111,8 @@ jobs:
               stripped = line.strip()
               if not stripped or stripped.startswith('#'):
                   continue
+              if stripped.startswith('./'):
+                  assert Path(stripped).exists(), f'Line {i} local path does not exist: {line}'
               if stripped == './packages/ev-grid-shared':
                   continue
               assert '==' in stripped, f'Line {i} is not exact-pinned: {line}'

@@ -12,6 +12,13 @@ import psycopg2
 import pydeck as pdk
 import requests
 import streamlit as st
+from ev_grid_shared import (
+    build_pydeck_layers,
+    calculate_capex,
+    extract_transmission_paths,
+    inject_accessible_theme,
+    parse_map_selection,
+)
 from shapely import wkt
 
 from a11y_controls import (
@@ -863,7 +870,7 @@ if is_composite_mode:
                     [
                         "Stress Unavailable (Transmission Offline)",
                         [139, 148, 158, 210],
-                        [139, 148, 158, 150],
+                        [139, 148, 158, 230],
                     ]
                 )
             if score >= 80.0 or trans > 2.0:
@@ -921,7 +928,7 @@ else:
                     [
                         "Deficit Unavailable (Chargers Offline)",
                         [139, 148, 158, 210],
-                        [139, 148, 158, 150],
+                        [139, 148, 158, 230],
                     ]
                 )
             if dist >= 2.0:
@@ -1081,24 +1088,11 @@ view_state = pdk.ViewState(
     bearing=camera_bearing,
 )
 
-tooltip = {
-    "html": (
-        "<b>{site_title}</b><br/>"
-        'Census Tract GEOID: <code style="font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;">{tract_geoid}</code><br/>'
-        "Justice40 DAC: <b>{j40_status}</b><br/>"
-        "IRS Section 30C: <b>{section_30c_status}</b><br/>"
-        "Basis: {qualification_basis}<br/>"
-        "Vintage: {dataset_vintage}<br/>"
-        "<i>Click or use the Site Selector below to load Empirical Site Dossier</i>"
-    ),
-    "style": get_pydeck_tooltip_style(),
-}
-
 r = pdk.Deck(
     map_style="dark",
     layers=layers,
     initial_view_state=view_state,
-    tooltip=tooltip,
+    tooltip=False,
 )
 
 # Explicit On-Screen Map Legend (Color + Width / Height / Marker Type)

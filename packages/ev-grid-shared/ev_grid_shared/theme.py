@@ -119,6 +119,7 @@ def get_accessible_css(
     }}
 
     .st-key-critical_kpi_alert [data-testid="stMetric"] {{
+        border-left: 3px solid var(--grid-metric-warning);
         border-left: 0.1875rem solid var(--grid-metric-warning);
         padding-left: 0.75rem;
     }}
@@ -189,6 +190,8 @@ def get_pydeck_tooltip_style() -> dict[str, str]:
         "border": f"1px solid {THEME_TOKENS['border_subtle']}",
         "fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
         "fontSize": "0.875rem",
+        "lineHeight": "1.4",
+        "padding": "0.5rem 0.75rem",
         "lineHeight": "1.45",
         "padding": "0.625rem 0.75rem",
     }

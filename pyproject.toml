@@ -22,6 +22,7 @@ select = [
 quote-style = "double"
 indent-style = "space"
 line-ending = "auto"
+
 [project]
 name = "ev-grid-simulator"
 version = "0.1.0"
@@ -41,5 +42,4 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-ev-grid-shared = { path = "packages/ev-grid-shared" }
 ev-grid-shared = { path = "./packages/ev-grid-shared" }

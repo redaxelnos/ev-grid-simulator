@@ -70,10 +70,6 @@ class DataEnvelope(Generic[T]):
         }
 
 
-FEET_PER_MILE = 5280.0
-_INDEX_CONFLICT_COLS = ("index", "index_left", "index_right", "level_0")
-
-
 def load_manifest(manifest_path: str | Path = "data_manifest.json") -> dict[str, Any]:
     """Load data_manifest.json if present; return graceful unavailable structure if absent."""
     path = Path(manifest_path)
@@ -196,18 +192,6 @@ def load_hud_muds(
         crs="EPSG:4326",
     )
 
-    return mud_gdf, {
-        "status": DataStatus.LIVE.value,
-        "source": "bundled",
-        "mode": "empirical",
-        "label": "HUD Empirical",
-        "source_name": source_name,
-        "refreshed_at": refreshed_at,
-        "row_count": len(mud_gdf),
-        "count": len(mud_gdf),
-        "is_fallback": False,
-        "warning": None,
-    }
     return mud_gdf, DataEnvelope(
         status=DataStatus.LIVE,
         data=None,
@@ -318,18 +302,6 @@ def load_traffic(
     if traffic_gdf.crs is None:
         traffic_gdf = traffic_gdf.set_crs("EPSG:4326")
 
-    return traffic_gdf, {
-        "status": DataStatus.LIVE.value,
-        "source": "bundled",
-        "mode": "empirical",
-        "label": "PennDOT Empirical",
-        "source_name": source_name,
-        "refreshed_at": refreshed_at,
-        "row_count": len(traffic_gdf),
-        "count": len(traffic_gdf),
-        "is_fallback": False,
-        "warning": None,
-    }
     return traffic_gdf, DataEnvelope(
         status=DataStatus.LIVE,
         data=None,
@@ -409,7 +381,6 @@ def _load_offline_chargers(
         if offline_gdf.empty:
             raise ValueError(f"{file_path.name} contains zero valid charger points.")
         offline_gdf = _normalize_chargers_gdf(offline_gdf)
-        msg = f"{reason} Loaded {len(offline_gdf)} bundled DCFC stations from offline snapshot ({snapshot_date})."
         msg = f"{reason} Loaded {len(offline_gdf)} bundled DCFC stations from {file_path.name} (snapshot {snapshot_date})."
         return offline_gdf, DataEnvelope(
             status=DataStatus.DEGRADED,
@@ -614,18 +585,18 @@ def load_chargers(
                                 fallback_reason = "NREL/NLR API returned zero DCFC stations inside the DLC footprint."
                             else:
                                 local_chargers_gdf = _normalize_chargers_gdf(local_chargers_gdf)
-                                return local_chargers_gdf, {
-                                    "status": DataStatus.LIVE.value,
-                                    "source": "live",
-                                    "mode": "live",
-                                    "label": "Live NREL API",
-                                    "source_name": "NREL/NLR Alternative Fuel Stations API (Live)",
-                                    "refreshed_at": None,
-                                    "row_count": len(local_chargers_gdf),
-                                    "count": len(local_chargers_gdf),
-                                    "is_fallback": False,
-                                    "warning": None,
-                                }
+                                return local_chargers_gdf, DataEnvelope(
+                                    status=DataStatus.LIVE,
+                                    data=None,
+                                    message=f"Loaded {len(local_chargers_gdf)} live DCFC stations from NREL API.",
+                                    source="live",
+                                    mode="live",
+                                    label="Live NREL API",
+                                    source_name="NREL/NLR Alternative Fuel Stations API (Live)",
+                                    refreshed_at=None,
+                                    row_count=len(local_chargers_gdf),
+                                    warning=None,
+                                ).to_status_dict()
         except (requests.exceptions.RequestException, ValueError, KeyError) as exc:
             fallback_reason = f"External NREL/NLR API unreachable ({type(exc).__name__})."
 
@@ -697,8 +668,6 @@ def compute_site_metrics(
     gas_final = gas_final.drop(
         columns=[col for col in _INDEX_CONFLICT_COLS if col in gas_final.columns]
     )
-    if gas_final.crs is not None and gas_final.crs.to_epsg() != 4326:
-        gas_final = gas_final.to_crs(epsg=4326)
     gas_2272 = gas_final.to_crs(epsg=2272).reset_index(drop=True)
     gas_2272 = gas_2272.drop(
         columns=[col for col in _INDEX_CONFLICT_COLS if col in gas_2272.columns]
@@ -827,9 +796,6 @@ def compute_site_metrics(
     gas_final["source_lon"] = gas_final.geometry.x
     gas_final["source_lat"] = gas_final.geometry.y
 
-    gas_final["real_grid_stress"] = (
-        (50.0 + (gas_final["trans_dist_miles"] * 16.5)).clip(20.0, 100.0).round(1)
-    )
     gas_final = round_distance_columns(
         gas_final,
         columns=("dist_miles", "trans_dist_miles", "mud_dist_miles"),
